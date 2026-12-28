@@ -1,0 +1,20 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: SMC Explorer
+
+Files: *
+Copyright: 2026 Shawn M. Clarady
+License: GPL-3+
+
+Files: usr/lib/smcexplorer/smcexplorer/icons.py
+Copyright: 2026 Shawn M. Clarady
+           Papirus Development Team (folder and Trash shapes, folder symbols)
+License: GPL-3
+Comment: Adapted from https://github.com/PapirusDevelopmentTeam/papirus-icon-theme
+
+License: GPL-3+
+ On Debian and Ubuntu systems, the full text of the GNU General Public
+ License version 3 is in /usr/share/common-licenses/GPL-3.
+
+License: GPL-3
+ On Debian and Ubuntu systems, the full text of the GNU General Public
+ License version 3 is in /usr/share/common-licenses/GPL-3.

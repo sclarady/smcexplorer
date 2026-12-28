@@ -1,0 +1,449 @@
+"""Drives the real window on throwaway files and saves pictures of it. Usage: shots.py <folder>"""
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+home = Path("/home/you")                # tidy paths in the guide's pictures; needs a throwaway machine
+if os.path.exists(home) or os.getuid():
+    home = Path(tempfile.mkdtemp(), "home", "you")
+home.mkdir(parents=True)
+os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from PyQt6.QtCore import QPoint, Qt  # noqa: E402
+from PyQt6.QtGui import QColor, QImage, QPainter, QLinearGradient  # noqa: E402
+from PyQt6.QtTest import QTest  # noqa: E402
+from smcexplorer import core, gui, ops, updates  # noqa: E402
+
+out = Path(sys.argv[1])
+out.mkdir(parents=True, exist_ok=True)
+for n in ("Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "My Projects", "3D Prints"):
+    (home / n).mkdir()
+(home / "Shopping list.txt").write_text("Milk\nEggs\nCoffee filters\nAA batteries\n")
+d = home / "Documents"
+for n, k in (("Budget 2027.xlsx", 48), ("Cover letter.docx", 36), ("Garage sale sign.pdf", 212), ("Receipts.zip", 9200),
+             ("Practice recording.mp3", 7400), ("backup.py", 4), ("Snow day.mp4", 82000), ("Phone stand.stl", 900),
+             ("photo 2.txt", 1), ("photo 10.txt", 1), ("A really long file name that keeps going and going for the test.pdf", 5)):
+    with open(d / n, "wb") as f:
+        f.truncate(k * 1000)
+for n in ("Taxes", "House", "Manuals"):
+    (d / n).mkdir()
+(d / "Taxes" / "2025 return.pdf").write_text("x")
+(home / "My Projects" / "SMC Explorer").mkdir()
+(home / "My Projects" / "TuxPad").mkdir()
+for i, item in enumerate(sorted(home.rglob("*"), reverse=True)):
+    os.utime(item, (time.time() - 86400 * 1.37 * i - 3000,) * 2)
+gapp = gui.App(sys.argv[:1])
+gapp.setStyle("Fusion")
+for i, (a, b) in enumerate((("#ffb36b", "#4a6fa5"), ("#9bd1ff", "#2f6b3f"), ("#f7d6e0", "#7b4b94"), ("#ffe08a", "#c0562b"))):
+    img = QImage(1200, 800 if i % 2 else 1500, QImage.Format.Format_RGB32)
+    p = QPainter(img)
+    g = QLinearGradient(0, 0, 0, img.height())
+    g.setColorAt(0, QColor(a))
+    g.setColorAt(1, QColor(b))
+    p.fillRect(img.rect(), g)
+    p.setBrush(QColor("#fff5cc"))
+    p.drawEllipse(700, 150, 220, 220)
+    p.end()
+    img.save(str(home / "Pictures" / f"Lake {i + 1}.jpg"))
+core.drives = lambda blocks=None: [core.Drive("Linux System", "/", letter="C"),
+                                   core.Drive("Windows", "", "/dev/none", "D", size=500_000_000_000, windows=True),
+                                   core.Drive("PHOTOS", str(home / "3D Prints"), "/dev/none2", "E", True)]
+updates.look = lambda: None
+
+
+def wait(ms=300):
+    QTest.qWait(ms)
+
+
+w = gui.open_window()
+w.resize(1180, 740)
+wait(900)
+n = [0]
+
+
+def shot(name, widget=None):
+    wait(120)
+    (widget or w).grab().save(str(out / f"{name}.png"))
+    print("saved", name)
+
+
+def key(k, mod=Qt.KeyboardModifier.NoModifier, who=None):
+    QTest.keyClick(who or gapp.focusWidget() or w, k, mod)
+    wait(250)
+
+
+C, S = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+P = lambda *names: [str(home.joinpath(*names))]
+fails = []
+sys.excepthook = lambda k, e, t: (gui.oops(k, e, t), fails.append(repr(e)))
+
+
+def check(what, ok):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+w.pane().select(P("My Projects"))
+w.paint_folders(w.pane().selected(), "red")
+shot("home")
+check("color kept on the folder", core.read_tag(P("My Projects")[0], core.COLOR, w.settings) == "red")
+
+# rename by keyboard
+w.pane().select(P("Shopping list.txt"))
+shot("preview-text")
+key(Qt.Key.Key_F2)
+box = gapp.focusWidget()
+check("rename box selects the name only", getattr(box, "selectedText", lambda: "")() == "Shopping list")
+QTest.keyClicks(box, "Groceries")
+shot("rename")
+key(Qt.Key.Key_Return, who=box)
+wait(500)
+check("renamed", (home / "Groceries.txt").exists() and not (home / "Shopping list.txt").exists())
+check("renamed file still selected", [e.name for e in w.pane().selected()] == ["Groceries.txt"])
+key(Qt.Key.Key_Z, C)
+wait(500)
+check("undo rename", (home / "Shopping list.txt").exists())
+
+# new folder, typed name
+key(Qt.Key.Key_N, C | S)
+wait(500)
+box = gapp.focusWidget()
+QTest.keyClicks(box, "Garden")
+key(Qt.Key.Key_Return, who=box)
+wait(500)
+check("new folder named", (home / "Garden").is_dir())
+
+# copy, paste, cut, paste, delete, undo with keys
+w.pane().focus()
+w.pane().select(P("Shopping list.txt"))
+key(Qt.Key.Key_C, C)
+w.go(str(home / "Garden"))
+wait(500)
+key(Qt.Key.Key_V, C)
+wait(700)
+check("pasted into an empty folder", (home / "Garden/Shopping list.txt").exists() and (home / "Shopping list.txt").exists())
+check("pasted file selected", [e.name for e in w.pane().selected()] == ["Shopping list.txt"])
+key(Qt.Key.Key_X, C)
+check("cut item fades", bool(w.cut))
+w.go(str(home / "3D Prints"))
+wait(400)
+key(Qt.Key.Key_V, C)
+wait(700)
+check("moved", (home / "3D Prints/Shopping list.txt").exists() and not (home / "Garden/Shopping list.txt").exists())
+w.pane().focus()
+w.pane().select(P("3D Prints", "Shopping list.txt"))
+key(Qt.Key.Key_Delete)
+wait(700)
+check("trashed", not (home / "3D Prints/Shopping list.txt").exists() and len(ops.list_trash()) == 1)
+w.go(core.TRASH)
+wait(500)
+w.pane().select([w.pane().model.rows[0].path])
+shot("trash")
+w.restore()
+wait(700)
+check("restored", (home / "3D Prints/Shopping list.txt").exists() and not ops.list_trash())
+for _ in range(3):                  # the restore, the delete, then the move
+    w.undo()
+    wait(600)
+check("undo three steps", (home / "Garden/Shopping list.txt").exists() and not ops.list_trash())
+
+# back and forward
+w.go(str(home / "Documents"))
+wait(500)
+names = [e.name for e in w.pane().model.rows]
+check("folders first, numbers in order", names[:3] == ["House", "Manuals", "Taxes"] and
+      names.index("photo 2.txt") < names.index("photo 10.txt"))
+key(Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+wait(400)
+check("back", w.pane().path != str(home / "Documents"))
+key(Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+wait(400)
+check("forward", w.pane().path == str(home / "Documents"))
+w.pane().select(P("Documents", "Budget 2027.xlsx") + P("Documents", "Cover letter.docx"))
+shot("documents")
+for v in gui.VIEWS:
+    w.set_view(v)
+    wait(300)
+    shot("view-" + v)
+
+# double click opens a folder, in icon view
+w.set_view("l")
+wait(300)
+v = w.pane().view()
+at = v.visualRect(w.pane().model.index(w.pane().model.where[P("Documents", "Taxes")[0]], 0)).center()
+QTest.mouseClick(v.viewport(), Qt.MouseButton.LeftButton, pos=at)
+QTest.mouseDClick(v.viewport(), Qt.MouseButton.LeftButton, pos=at)
+wait(500)
+check("double click opens", w.pane().path == str(home / "Documents/Taxes"))
+w.go(str(home / "Pictures"))
+wait(1500)
+w.pane().select(P("Pictures", "Lake 2.jpg"))
+wait(400)
+shot("pictures")
+
+# changes made by other programs appear by themselves
+(home / "Pictures" / "from-outside.txt").write_text("hi")
+wait(1200)
+check("notices outside changes", str(home / "Pictures/from-outside.txt") in w.pane().model.where)
+
+# search
+w.go(core.HOME)
+wait(300)
+w.set_view("details")
+w.find.setText("lake")
+wait(1200)
+check("search finds files in subfolders", len(w.pane().model.rows) == 4)
+shot("search")
+w.find.setText("")
+wait(900)
+
+# typed address
+w.typed("~/Music")
+wait(300)
+check("typed address", w.pane().path == str(home / "Music"))
+shot("empty")
+w.typed("/nope")
+shot("bad-address")
+w.toast.hide()
+w.address.edit()
+shot("address")
+w.go(core.PC)
+wait(400)
+w.new_tab(str(home / "Pictures"))
+wait(300)
+w.tabs.setCurrentIndex(0)
+wait(300)
+w.flip("letters")
+wait(200)
+shot("this-pc")
+w.flip("letters")
+w.go(core.NET); wait(200)
+shot("network")
+w.go(core.HOME)
+wait(400)
+w.pane().select(P("My Projects"))
+w.set_theme("dark")
+wait(300)
+shot("dark")
+w.set_view("l"); wait(200); shot("dark-icons"); w.set_view("details")
+w.set_theme("light")
+w.set_view("l"); wait(300); shot("light-icons"); w.set_view("details")
+
+# menus and dialogs
+from PyQt6.QtCore import QTimer  # noqa: E402
+
+
+def during(act, name):
+    """Take a picture of a menu or dialog that act() opens, then close it."""
+    def snap():
+        top = gapp.activePopupWidget() or gapp.activeModalWidget()
+        if top:
+            top.grab().save(str(out / f"{name}.png"))
+            print("saved", name)
+            top.close()
+        else:
+            check(f"{name} opened", False)
+    QTimer.singleShot(500, snap)
+    act()
+    wait(700)
+
+
+during(lambda: w.item_menu(w.mapToGlobal(QPoint(300, 300)), True), "menu-folder")
+w.pane().select(P("Shopping list.txt"))
+during(lambda: w.item_menu(w.mapToGlobal(QPoint(300, 300)), False), "menu-empty")
+w.pane().select(P("My Projects"))
+during(w.properties, "properties")
+during(lambda: w.about(True), "about")
+during(w.color_menu, "colors")
+during(w.b_view.showMenu, "menu-view")
+during(w.b_more.showMenu, "menu-more")
+
+# dragging, by handing the list real drop events
+from PyQt6.QtCore import QPointF  # noqa: E402
+from PyQt6.QtGui import QDropEvent  # noqa: E402
+from smcexplorer.files import mime_of  # noqa: E402
+
+(home / "drag me.txt").write_text("d")
+(home / "drag me 2.txt").write_text("d2")
+w.go(core.HOME)
+w.pane().load(True)
+wait(500)
+
+
+def drop(target, at, names, keys=Qt.KeyboardModifier.NoModifier):
+    data = mime_of([str(home / n) for n in names])
+    A = Qt.DropAction
+    target.dropEvent(QDropEvent(QPointF(at), A.CopyAction | A.MoveAction, data, Qt.MouseButton.LeftButton, keys))
+    wait(700)
+
+
+v = w.pane().view()
+row_of = lambda n: v.visualRect(w.pane().model.index(w.pane().model.where[str(home / n)], 0)).center()
+drop(v, row_of("Garden"), ["drag me.txt"])
+check("drag onto a folder moves", (home / "Garden/drag me.txt").exists() and not (home / "drag me.txt").exists())
+drop(v, row_of("Garden"), ["drag me 2.txt"], C)
+check("Ctrl-drag copies", (home / "Garden/drag me 2.txt").exists() and (home / "drag me 2.txt").exists())
+before = sorted(os.listdir(home))
+drop(v, QPoint(200, v.viewport().height() - 5), ["drag me 2.txt"])
+check("dropping where it already is does nothing", sorted(os.listdir(home)) == before)
+side = [w.side.item(i) for i in range(w.side.count()) if w.side.item(i).data(gui.core and __import__(
+    "smcexplorer.parts", fromlist=["PATH"]).PATH) == core.TRASH][0]
+drop(w.side, w.side.visualItemRect(side).center(), ["drag me 2.txt"])
+check("drag to the Trash", not (home / "drag me 2.txt").exists() and any(i.name == "drag me 2.txt" for i in ops.list_trash()))
+drop(v, row_of("Garden"), ["Garden"])
+check("a folder dropped on itself does nothing", (home / "Garden").is_dir())
+
+# custom icons, through the real dialogs
+from PyQt6.QtWidgets import QFileDialog, QPushButton, QToolButton  # noqa: E402
+from smcexplorer import icons  # noqa: E402
+
+w.pane().select(P("Garden"))
+steps = []
+
+
+def in_dialogs():
+    top = gapp.activeModalWidget()
+    if not isinstance(top, gui.Properties):
+        return steps.append("no properties")
+    QTimer.singleShot(400, in_chooser)
+    QTest.mouseClick(top.image, Qt.MouseButton.LeftButton)          # blocks until the chooser closes
+    wait(100)
+    top.grab().save(str(out / "properties-icon.png"))
+    top.close()
+
+
+def in_chooser():
+    top = gapp.activeModalWidget()
+    top.grab().save(str(out / "chooser.png"))
+    steps.append(top.windowTitle())
+    choice[0](top)
+
+
+def by_name(kind, words):
+    return lambda top: [b for b in top.findChildren(kind) if words in (b.text(), b.accessibleName())][0].click()
+
+
+tag = lambda: core.read_tag(P("Garden")[0], core.ICON, w.settings)
+garden = lambda: icons.look_of(w.pane().model.rows[w.pane().model.where[P("Garden")[0]]], w.dirs)
+choice = [by_name(QToolButton, "Star")]
+QTimer.singleShot(400, in_dialogs)
+w.properties()
+check("clicking the icon in Properties opens the chooser", steps == ["Choose an icon"])
+check("symbol chosen", tag() == "symbol:star" and garden()[2] == "star")
+mine = str(home / "Pictures" / "Lake 2.jpg")
+QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (mine, ""))
+choice[0] = by_name(QPushButton, "Use my own picture…")
+QTimer.singleShot(400, in_dialogs)
+w.properties()
+check("own picture chosen", garden()[0] == "picture" and (core.icons_dir() / tag()).is_file())
+os.rename(mine, mine + ".moved")
+icons.usable.cache_clear()
+icons.pixmap.cache_clear()
+check("still works after the original is moved", garden()[0] == "picture")
+os.rename(mine + ".moved", mine)
+w.pane().select(P("Garden"))
+w.set_view("l")
+shot("custom-icon")
+w.set_view("details")
+w.renamed(w.pane().selected()[0], "Yard")
+wait(600)
+check("icon kept after a rename", core.read_tag(P("Yard")[0], core.ICON, w.settings).endswith(".png"))
+w.undo()
+wait(600)
+for bad in (str(home / "Shopping list.txt"), str(home / "nope.png")):
+    try:
+        icons.keep_picture(bad)
+        check("refuses what isn't a picture", False)
+    except ValueError:
+        pass
+svg = home / "Pictures" / "logo.svg"
+svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="red"/></svg>')
+name = icons.keep_picture(str(svg))
+check("SVG picture works", QImage(str(core.icons_dir() / name)).width() == 256)
+w.pane().select(P("Garden"))
+w.paint_folders(w.pane().selected(), "green")
+check("choosing a color brings the folder back", garden()[:2] == ("folder", "green"))
+w.set_folder_icon(w.pane().selected(), "missing.png")
+check("a missing picture falls back to the folder", garden()[0] == "folder")
+w.set_folder_icon(w.pane().selected(), "")
+check("back to normal", tag() == "" and garden()[2] == "")
+
+# compress and extract, through the window
+import subprocess  # noqa: E402
+from PyQt6.QtWidgets import QInputDialog  # noqa: E402
+
+w.go(str(home / "Documents"))
+wait(500)
+w.pane().select(P("Documents", "Taxes") + P("Documents", "Budget 2027.xlsx"))
+w.compress()
+wait(900)
+box = gapp.focusWidget()
+check("new ZIP is ready to name", getattr(box, "selectedText", lambda: "")() == "Documents")
+QTest.keyClicks(box, "For the accountant")
+key(Qt.Key.Key_Return, who=box)
+wait(600)
+check("ZIP made and named", (home / "Documents/For the accountant.zip").exists())
+w.pane().select(P("Documents", "For the accountant.zip"))
+check("Extract button shows for an archive", w.b_extract.isVisible() and not w.b_color.isVisible())
+w.toast.hide()
+shot("extract")
+QTest.mouseClick(w.b_extract, Qt.MouseButton.LeftButton)
+wait(900)
+check("extracted and selected", [e.name for e in w.pane().selected()] == ["For the accountant"] and
+      (home / "Documents/For the accountant/Taxes/2025 return.pdf").read_text() == "x")
+w.undo()
+wait(600)
+check("undo extract", not (home / "Documents/For the accountant").exists())
+subprocess.run(["7z", "a", "-pletmein", str(home / "Documents/locked.7z"), str(home / "Shopping list.txt")],
+               stdout=subprocess.DEVNULL, check=True)
+answers, asked = [("wrong", True), ("letmein", True)], []
+QInputDialog.getText = staticmethod(lambda *a, **k: (asked.append(a[2]), answers.pop(0))[1])
+w.pane().load(True)
+wait(500)
+w.pane().select(P("Documents", "locked.7z"))
+w.extract_here()
+wait(1800)
+check("asks again after a wrong password", len(asked) == 2 and "didn't work" in asked[1])
+check("extracted with a password", (home / "Documents/Shopping list.txt").exists())
+(home / "Documents/broken.zip").write_bytes(b"PK junk")
+w.pane().load(True)
+wait(500)
+w.pane().select(P("Documents", "broken.zip"))
+during(w.extract_here, "damaged")
+during(lambda: w.item_menu(w.mapToGlobal(QPoint(300, 200)), True), "menu-archive")
+w.go(core.HOME)
+wait(500)
+
+# name clash dialog
+(home / "Garden" / "clash.txt").write_text("a")
+(home / "Music" / "clash.txt").write_text("other")
+during(lambda: (w.transfer(P("Garden", "clash.txt"), str(home / "Music"), False), wait(1500)), "clash")
+wait(500)
+check("stopping a clash changes nothing", (home / "Music/clash.txt").read_text() == "other")
+
+# large folder
+big = home / "big"
+big.mkdir()
+for i in range(20000):
+    (big / f"file {i}.txt").touch()
+t = time.time()
+w.go(str(big))
+while len(w.pane().model.rows) < 20000 and time.time() - t < 20:
+    wait(10)
+print(f"20,000 files shown in {time.time() - t:.2f} s")
+t = time.time(); w.set_view("l"); wait(1); print(f"icon view in {time.time() - t:.2f} s")
+t = time.time(); w.set_sort("size", True); wait(1); print(f"sorted in {time.time() - t:.2f} s")
+w.set_sort("name", False)
+w.set_view("details")
+w.resize(640, 460)
+w.go(core.HOME)
+wait(400)
+shot("small")
+print("FAILED: " + "; ".join(fails) if fails else "ALL OK")
+w.close()
+if home == Path("/home/you"):
+    __import__("shutil").rmtree(home)
+os._exit(bool(fails))

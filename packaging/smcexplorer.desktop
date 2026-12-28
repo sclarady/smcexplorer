@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=SMC Explorer
+GenericName=File Manager
+Comment=Browse and organize your files
+Exec=smcexplorer %u
+Icon=smcexplorer
+Terminal=false
+Categories=System;FileTools;FileManager;Qt;
+MimeType=inode/directory;
+Keywords=files;folders;explorer;file manager;browse;
+StartupWMClass=smcexplorer

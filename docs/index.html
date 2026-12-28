@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMC Explorer: a familiar file manager for Linux</title>
+<meta name="description" content="A free Linux file manager that feels at home if you know Windows File Explorer. Tabs, This PC, colored folders, ZIP files and undo.">
+<meta property="og:title" content="SMC Explorer: a familiar file manager for Linux">
+<meta property="og:description" content="Feels at home if you know Windows File Explorer. Free, with no terminal needed.">
+<meta property="og:image" content="https://sclarady.github.io/smcexplorer/assets/share.png">
+<meta property="og:url" content="https://sclarady.github.io/smcexplorer/">
+<link rel="icon" href="assets/icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="top">
+<header class="bar wrap">
+  <a class="brand" href="#main"><img src="assets/icon.svg" alt="" width="38" height="38">SMC Explorer</a>
+  <nav aria-label="Main"><a href="#install">Install</a><a href="#help">Help</a><a href="SMC-Explorer-User-Guide.pdf">User guide</a><a href="https://github.com/sclarady/smcexplorer">GitHub</a></nav>
+</header>
+<main id="main" class="wrap hero">
+  <h1>New to Linux? Your files will feel familiar.</h1>
+  <p class="lead">SMC Explorer is a Linux file manager that works the way Windows File Explorer does. This PC, tabs, copy and paste, ZIP files and Ctrl+Z are all where you expect them.</p>
+  <div class="act"><a class="button" href="downloads/smcexplorer_0.3.1_all.deb">Download SMC Explorer 0.3.1</a><a href="SMC-Explorer-User-Guide.pdf">Read the user guide (PDF)</a></div>
+  <p class="fine">Free preview for Ubuntu and Kubuntu 24.04 or newer, and Linux Mint 22 or newer.</p>
+  <p class="coffee">Free to use. If it helps you, you can <a href="https://ko-fi.com/sclarady">buy me a coffee</a>.</p>
+  <figure>
+    <img id="shot" class="frame" src="assets/light.webp" width="2360" height="1480" alt="The SMC Explorer window with colored folders, places on the left and a preview on the right">
+    <div class="pick" role="group" aria-label="Screenshot">
+      <button type="button" data-s="light" aria-pressed="true">Light</button><button type="button" data-s="dark" aria-pressed="false">Dark</button><button type="button" data-s="this-pc" aria-pressed="false">This PC</button><button type="button" data-s="extract" aria-pressed="false">Details and ZIP files</button>
+    </div>
+  </figure>
+</main>
+</div>
+<section class="alt" style="margin-top:4rem"><div class="wrap two">
+  <div><h2>Give every folder its own look</h2>
+  <p class="gap">Pick a color and a symbol, or use any picture of your own as the icon. The folder keeps it when you rename or move it on your Linux drive.</p>
+  <p class="gap">Try it here. In the app, right-click a folder, choose <strong>Properties</strong> and click its icon.</p></div>
+  <div class="try">
+    <svg id="folder" viewBox="0 0 48 44" role="img" aria-label="A yellow folder with a star"><rect opacity=".2" width="40" height="26" x="4" y="17" rx="2"/><path id="back" fill="#e19d00" d="M4 34c0 1.1.9 2 2 2h36c1.1 0 2-.9 2-2V12c0-1.1-.9-2-2-2H24c-3 0-4-4-7-4H6c-1.1 0-2 .9-2 2"/><rect opacity=".2" width="40" height="26" x="4" y="15" rx="2"/><rect fill="#e4e4e4" width="36" height="16" x="6" y="13" rx="2"/><rect id="front" fill="#f9bd30" width="40" height="26" x="4" y="16" rx="2"/><path id="sign" fill-rule="evenodd" opacity=".62" d=""/></svg>
+    <div class="dots" role="group" aria-label="Folder color"></div>
+    <div class="signs" role="group" aria-label="Folder symbol"></div>
+  </div>
+</div></section>
+<section><div class="wrap"><h2>Careful with your files</h2>
+<div class="facts">
+<div><h3>Nothing is overwritten</h3><p>If a file with that name is already there, you choose. Even when you pick Replace, the old one goes to the Trash.</p></div>
+<div><h3>Undo with Ctrl+Z</h3><p>Take back a move, copy, rename, delete or extract.</p></div>
+<div><h3>No half-finished copies</h3><p>Stop a copy partway and nothing incomplete is left behind. When files move to another drive, the originals go only after the copies are checked.</p></div>
+<div><h3>Delete means the Trash</h3><p>It is the same Trash your other Linux apps use. Only the Trash page can delete for good, and it asks first.</p></div>
+</div></div></section>
+<section class="night"><div class="wrap two">
+  <div><h2>Your drives, in one place</h2>
+  <p class="gap">This PC shows how full each drive is. Open your Windows drive with a click, and remove a USB stick safely with a right-click. Drive letters are there if you want them.</p></div>
+  <img class="frame" src="assets/this-pc.webp" width="2360" height="1480" loading="lazy" alt="This PC, showing three drives with bars for how full they are, and your own folders">
+</div></section>
+<section><div class="wrap"><h2>And the everyday things</h2>
+<div class="facts">
+<div><h3>ZIP files and more</h3><p>Make a ZIP from the right-click menu. Extract ZIP, 7z, RAR, ISO and Linux archives, with or without a password.</p></div>
+<div><h3>Eight ways to look</h3><p>Extra large icons down to Details, Tiles and Content, with picture thumbnails, and light and dark themes.</p></div>
+<div><h3>Tabs and drag and drop</h3><p>Dragging moves files on the same drive and copies them to another. It works with Dolphin and other file managers too.</p></div>
+<div><h3>Preview and search</h3><p>See a picture or the start of a text file without opening it, and find files by name in every folder below.</p></div>
+</div></div></section>
+<section id="install" class="alt"><div class="wrap"><h2>Install SMC Explorer</h2><ol class="steps">
+<li><h3>Download it</h3><p><a href="downloads/smcexplorer_0.3.1_all.deb">Download the .deb file</a>. You need to be online for the next step, because Linux fetches a few small parts it uses.</p></li>
+<li><h3>Open the file</h3><p>Double-click it and choose Install. If you prefer the terminal, run this in the folder that holds it:</p><div class="cmd"><code>sudo apt install ./smcexplorer_0.3.1_all.deb</code><button type="button">Copy</button></div></li>
+<li><h3>Start it</h3><p>Open <strong>SMC Explorer</strong> from your application menu. Your current file manager stays installed and keeps working.</p></li>
+</ol></div></section>
+<section id="help"><div class="wrap"><h2>Help</h2><div class="help">
+<details><summary>Is it ready for everyday use?</summary><p>It is an early version that has been used on Kubuntu with Linux, Windows and USB drives. As with any new program that handles files, keep a backup of anything important.</p></details>
+<details><summary>Can I open my Windows drive?</summary><p>Yes. Choose <strong>This PC</strong> and click the drive. Linux may ask for your password. If you can look at files but not change them, start Windows and use Restart instead of Shut down, because Windows may have left the drive locked.</p></details>
+<details><summary>How do I make it look less like Windows, or more?</summary><p>The <strong>View</strong> menu has eight layouts, file name extensions and drive letters. The <strong>…</strong> menu has the themes and <strong>Standard window title bar</strong>.</p></details>
+<details><summary>Do my folder colors show in other file managers?</summary><p>No, only in SMC Explorer.</p></details>
+<details><summary>What can’t it do yet?</summary><p>It can’t browse your network for other computers, open folders that need administrator rights, or make ZIP files with a password.</p></details>
+<details><summary>How do I get new versions?</summary><p>SMC Explorer asks GitHub about once a day and tells you when a new version is ready. Download it and install it over the old one. Your settings are kept. The check is like opening a page in a browser and adds nothing about you or your files. You can turn it off in the <strong>…</strong> menu.</p></details>
+<details><summary>How do I remove it?</summary><div class="cmd"><code>sudo apt remove smcexplorer</code><button type="button">Copy</button></div><p>Your files aren’t touched.</p></details>
+</div>
+<p class="report">Everything in detail: <a href="SMC-Explorer-User-Guide.pdf">SMC Explorer User Guide (PDF)</a>.</p>
+<p class="report">Found a problem? <a href="https://github.com/sclarady/smcexplorer/issues">Report it on GitHub</a> or email <a href="mailto:tuxsync@outlook.com">tuxsync@outlook.com</a>.</p></div></section>
+<footer><div class="wrap"><p>© 2026 Shawn M. Clarady. Free software under the GPL-3.0 license, with no warranty. <a href="https://github.com/sclarady/smcexplorer">Source code</a></p><p>Folder icons are adapted from the <a href="https://github.com/PapirusDevelopmentTeam/papirus-icon-theme">Papirus icon theme</a> (GPL-3.0). Not connected with Microsoft. Windows is a trademark of Microsoft.</p><p><a href="https://ko-fi.com/sclarady">Buy me a coffee on Ko-fi</a></p></div></footer>
+<script src="page.js"></script>
+</body>
+</html>

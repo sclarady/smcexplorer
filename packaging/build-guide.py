@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Builds the SMC Explorer User Guide PDF. Usage: build-guide.py <version> <output.pdf>
+Needs python3-reportlab and the DejaVu fonts. Pictures come from docs/guide/."""
+import sys
+from pathlib import Path
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+PICS = Path(__file__).resolve().parents[1] / "docs" / "guide"
+FONTS = Path("/usr/share/fonts/truetype/dejavu")
+pdfmetrics.registerFont(TTFont("Body", str(FONTS / "DejaVuSans.ttf")))
+pdfmetrics.registerFont(TTFont("Body-Bold", str(FONTS / "DejaVuSans-Bold.ttf")))
+pdfmetrics.registerFontFamily("Body", normal="Body", bold="Body-Bold")
+VERSION, OUT = sys.argv[1], sys.argv[2]
+BLUE, INK, SOFT = (colors.HexColor(c) for c in ("#0b62b8", "#1b1c1f", "#5b5e66"))
+
+body = ParagraphStyle("body", fontName="Body", fontSize=11, leading=16, textColor=INK, spaceAfter=7)
+soft = ParagraphStyle("soft", parent=body, fontSize=9.5, leading=13, textColor=SOFT, spaceAfter=12)
+h1 = ParagraphStyle("h1", parent=body, fontName="Body-Bold", fontSize=19, leading=24, spaceAfter=9, keepWithNext=1)
+h2 = ParagraphStyle("h2", parent=body, fontName="Body-Bold", fontSize=13, leading=18, textColor=BLUE, spaceBefore=9,
+                    spaceAfter=4, keepWithNext=1)
+item = ParagraphStyle("item", parent=body, leftIndent=16, bulletIndent=3, spaceAfter=4)
+cell = ParagraphStyle("cell", parent=body, fontSize=10, leading=14, spaceAfter=0)
+story = []
+
+
+def p(text, style=body):
+    story.append(Paragraph(text, style))
+
+
+def points(*rows):
+    for text in rows:
+        story.append(Paragraph(text, item, bulletText="•"))
+    story.append(Spacer(1, 6))
+
+
+def picture(name, wide, words):
+    w, h = ImageReader(str(PICS / name)).getSize()
+    img = Image(str(PICS / name), wide * inch, wide * inch * h / w)
+    img.hAlign = "LEFT"
+    story.append(KeepTogether([Spacer(1, 4), img, Spacer(1, 4), Paragraph(words, soft)]))
+
+
+def table(rows, widths):
+    t = Table([[Paragraph(c, cell) for c in r] for r in rows], colWidths=[w * inch for w in widths], hAlign="LEFT")
+    t.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), .5, colors.HexColor("#d3d5da")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 2), ("TOPPADDING", (0, 0), (-1, -1), 4),
+                           ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+    story.append(t)
+    story.append(Spacer(1, 10))
+
+
+p("SMC Explorer User Guide", ParagraphStyle("t", parent=h1, fontSize=25, leading=32, spaceAfter=2))
+p(f"Version {VERSION}. This is a test version, so keep a backup of anything important.", soft)
+p("SMC Explorer is a file manager for Linux that works like Windows File Explorer. If you know that one, you already know "
+  "most of this one.")
+picture("home.png", 6.9, "Places on the left, your files in the middle, and a preview of what you picked on the right.")
+p("Install it", h2)
+p("Double-click <b>smcexplorer_" + VERSION + "_all.deb</b> and choose Install. If nothing opens, type this in a terminal in the "
+  "folder where the file is: <b>sudo apt install ./smcexplorer_" + VERSION + "_all.deb</b>")
+p("Then open <b>SMC Explorer</b> from your app menu. Your current file manager stays installed and keeps working.")
+story.append(PageBreak())
+
+p("Getting around", h1)
+points("<b>Double-click</b> a folder to open it, or a file to open it in its usual app. Right-click a file and use <b>Open "
+       "with</b> to pick another app.",
+       "<b>Back, Forward and Up</b> are at the top left. The side buttons on a mouse work too.",
+       "Click any folder name in the <b>address bar</b> to jump to it. Click the empty part to type a path.",
+       "The <b>+</b> next to the tabs opens a new tab. Middle-click a tab to close it.",
+       "Type in the <b>search box</b> to look for names in this folder and everything inside it. Press Esc to go back.",
+       "Right-click a folder and choose <b>Pin to sidebar</b> to keep it on the left.")
+p("This PC and drives", h2)
+p("<b>This PC</b> shows every drive and how full it is. A drive that isn't open yet, such as a Windows drive, says “click to "
+  "open”. Linux may ask for your password.")
+picture("this-pc.png", 6.2, "A red bar means a drive is nearly full. Drive letters can be turned on in the View menu.")
+p("Before you unplug a USB drive, right-click it in the sidebar and choose <b>Safely remove</b>. Wait until it says you can "
+  "unplug it.")
+story.append(PageBreak())
+
+p("Working with files", h1)
+points("<b>New</b> makes a folder, a text file or a document.",
+       "<b>Cut, copy and paste</b> work as you'd expect, and also between SMC Explorer and other file managers.",
+       "<b>Drag</b> files onto a folder. On the same drive this moves them, and to another drive it copies them. Hold <b>Ctrl</b> "
+       "to always copy or <b>Shift</b> to always move.",
+       "<b>Undo</b> with Ctrl+Z. It takes back your last 30 changes, one at a time, until you close the window.")
+p("If a file with that name is already there", h2)
+picture("clash.png", 3.9, "<b>Keep both</b> gives the new one a number. <b>Replace</b> puts the old one in the Trash.")
+p("How your files are kept safe", h2)
+points("Nothing is ever simply overwritten.",
+       "If you stop a copy, no half-finished file is left behind.",
+       "When you move files to another drive, the originals are removed only after the copies have been checked.")
+p("Deleting", h2)
+p("Delete moves things to the <b>Trash</b>, the same one your other apps use. Open Trash in the sidebar to <b>Restore</b> "
+  "something. Only <b>Empty Trash</b> and <b>Delete for good</b>, on the Trash page, remove files permanently. They ask first, and "
+  "they can't be undone.")
+story.append(PageBreak())
+
+p("ZIP files and other archives", h1)
+p("Make a ZIP", h2)
+p("Select files or folders, right-click and choose <b>Compress to ZIP</b>. The ZIP appears next to them, ready for you to type a name. "
+  "The originals aren't changed. The ZIP opens on Windows and Mac too.")
+p("Extract", h2)
+p("Click an archive and press <b>Extract</b> at the top, or right-click it and choose <b>Extract here</b> or <b>Extract to</b>. If it "
+  "holds several things, they go in a new folder with the archive's name. If it needs a password, you'll be asked for it.")
+picture("extract.png", 6.6, "The Extract button appears when you select an archive.")
+points("Works with ZIP, 7z, RAR, ISO, CAB, and Linux archives such as tar.gz, tar.xz and tar.zst.",
+       "Nothing is overwritten, and Ctrl+Z puts what was extracted in the Trash.",
+       "If an archive is damaged, you'll be told and nothing is extracted.",
+       "RAR files with a password need the free <b>7zip-rar</b> package, which is normally installed along with SMC Explorer.")
+p("Double-clicking an archive still opens it in your usual app.")
+story.append(PageBreak())
+
+p("Make it yours", h1)
+p("Folder colors", h2)
+p("Click a folder, then pick a color in the preview on the right, or press <b>Folder color</b>. You can select several folders "
+  "and color them together. The color stays when you rename or move the folder on your Linux drive. Other file managers don't show "
+  "these colors.")
+p("Folder icons", h2)
+p("Right-click a folder, choose <b>Properties</b>, then click its icon. Pick one of the ready-made symbols, or press <b>Use my own "
+  "picture</b> for any PNG, JPG, SVG or ICO file. SMC Explorer keeps its own copy, so you can move or delete the original. <b>Back "
+  "to normal</b> removes it. You can also select several folders and use <b>Change icon</b> in the right-click menu.")
+picture("chooser.png", 4.3, "Symbols use the folder's color. Picking a new color replaces a picture with a colored folder.")
+story.append(PageBreak())
+p("Views and themes", h2)
+p("The <b>View</b> menu has eight ways to show files. It also turns hidden files, file name extensions and drive letters on or "
+  "off. The <b>…</b> menu has the light and dark themes.")
+picture("dark-icons.png", 5.9, "Large icons in the dark theme.")
+p("If the window won't resize or move the way you're used to, choose <b>Standard window title bar</b> in the <b>…</b> menu.")
+p("Not in this version", h2)
+points("Browsing the network for other computers. Network folders connected by another app do show up under This PC.",
+       "Opening folders that need administrator rights.")
+story.append(PageBreak())
+
+p("Keyboard shortcuts", h1)
+table([["Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut, paste"], ["Ctrl+Z", "Undo"], ["Delete", "Move to Trash"], ["F2", "Rename"],
+       ["Ctrl+Shift+N", "New folder"], ["Ctrl+A", "Select all"], ["Alt+Left, Alt+Right, Alt+Up", "Back, forward, up one folder"],
+       ["Ctrl+T, Ctrl+W, Ctrl+Tab", "New tab, close tab, next tab"], ["Ctrl+N", "New window"], ["Ctrl+L", "Type an address"],
+       ["Ctrl+F", "Search"], ["Ctrl+H", "Show or hide hidden files"], ["Alt+P", "Show or hide the preview"],
+       ["Alt+Enter", "Properties"], ["F5, F1", "Refresh, this guide"]], [2.8, 4.0])
+p("Updates", h1)
+p("Once a day SMC Explorer looks online for a newer version and shows a bar at the bottom if there is one. It sends nothing about "
+  "you or your files. To look now, choose <b>Check for updates</b> in the <b>…</b> menu. To turn the daily look off, untick <b>Tell "
+  "me about new versions</b>.")
+p("If something goes wrong", h1)
+p("Details of unexpected problems are saved in <b>.config/smc-explorer/errors.log</b> in your home folder. Send that file with a "
+  "short note about what you were doing to tuxsync@outlook.com. It can contain names of your files and folders, so look it over "
+  "first.")
+p("SMC Explorer is free software under the GNU GPL, version 3 or later, and comes with no warranty. Developed by Shawn M. Clarady. "
+  "Folder icons are adapted from the Papirus icon theme by the Papirus Development Team, GPL 3.", soft)
+
+
+def foot(c, doc):
+    c.setFont("Body", 8.5)
+    c.setFillColor(SOFT)
+    c.drawString(.75 * inch, .5 * inch, f"SMC Explorer {VERSION} User Guide")
+    c.drawRightString(7.75 * inch, .5 * inch, str(doc.page))
+
+
+SimpleDocTemplate(OUT, pagesize=letter, leftMargin=.75 * inch, rightMargin=.75 * inch, topMargin=.7 * inch,
+                  bottomMargin=.85 * inch, title="SMC Explorer User Guide", author="Shawn M. Clarady").build(
+    story, onFirstPage=foot, onLaterPages=foot)

@@ -1,0 +1,1634 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The SMC Explorer window."""
+import io
+import os
+import sys
+import traceback
+import zipfile
+from pathlib import Path
+
+from PyQt6.QtCore import QEvent, QFileSystemWatcher, QItemSelection, QItemSelectionModel, QSize, Qt, QTimer, QUrl
+from PyQt6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon, QKeySequence
+from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu,
+                             QMessageBox, QProgressBar, QPushButton, QSplitter, QStackedWidget, QTabBar, QToolButton,
+                             QVBoxLayout, QWidget)
+
+from . import __version__, archives, core, icons, ops, style, updates
+from .files import ENTRY, SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
+from .parts import Address, Computer, Dialog, Preview, Properties, Runner, Side, Toast, choose_icon, label, row, swatches
+
+WEBSITE = "https://sclarady.github.io/smcexplorer/"
+GUIDE = "SMC-Explorer-User-Guide.pdf"
+windows = []
+
+
+def blank_document():
+    """An empty Word file that LibreOffice and Word both open."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        z.writestr("[Content_Types].xml", head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.'
+                   'wordprocessingml.document.main+xml"/></Types>')
+        z.writestr("_rels/.rels", head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+                   'officeDocument" Target="word/document.xml"/></Relationships>')
+        z.writestr("word/document.xml", head + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/'
+                   '2006/main"><w:body><w:p/></w:body></w:document>')
+    return out.getvalue()
+
+
+class Pane(QStackedWidget):
+    """One tab: a place, where it has been, and the list of what's there."""
+
+    def __init__(self, app, path):
+        super().__init__()
+        self.app, self.path, self.back, self.fwd = app, path, [], []
+        self.words, self.token, self.free, self.loading = "", 0, None, False
+        self.want, self.edit_next = [], ""
+        self.model = Model(app)
+        self.model.renamed.connect(app.renamed)
+        self.details, self.icons = Details(app, self, self.model), Icons(app, self, self.model)
+        self.icons.setSelectionModel(self.details.selectionModel())
+        self.details.selectionModel().selectionChanged.connect(lambda *_: app.selection_changed(self))
+        head = self.details.header()
+        widths = app.settings["columns"]
+        for n, w in enumerate(widths if len(widths) == 5 and all(type(x) is int and 40 <= x < 4000 for x in widths)
+                              else [330, 165, 135, 85, 230]):
+            self.details.setColumnWidth(n, w)
+        head.sectionClicked.connect(self.sort_by)
+        head.sectionResized.connect(lambda *_: app.columns_changed(self))
+        self.computer = Computer(app)
+        self.note = QWidget()
+        self.note.setObjectName("page")
+        self.note_words = label("", "dim", True)
+        self.note_words.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        pic = QLabel()
+        pic.setPixmap(icons.pixmap("tux", size=84, ratio=app.devicePixelRatioF()))
+        pic.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        box = QVBoxLayout(self.note)
+        box.setContentsMargins(40, 40, 40, 40)
+        box.addStretch(1)
+        box.addWidget(pic)
+        box.addSpacing(10)
+        box.addWidget(self.note_words)
+        box.addStretch(2)
+        self.note.setAcceptDrops(True)
+        self.note.installEventFilter(self)
+        for w in (self.details, self.icons, self.computer, self.note):
+            self.addWidget(w)
+        self.watch = QFileSystemWatcher(self)
+        self.watch.directoryChanged.connect(lambda _: self.soon.start())
+        self.soon = QTimer(self, singleShot=True, interval=350)
+        self.soon.timeout.connect(self.reload)
+
+    def eventFilter(self, who, event):
+        """The empty-folder page still takes right-clicks and drops."""
+        T = QEvent.Type
+        if event.type() == T.ContextMenu and self.path not in (core.NET, core.PC):
+            self.app.item_menu(event.globalPos(), False)
+            return True
+        if event.type() == T.MouseButtonPress:
+            self.focus()
+        if event.type() in (T.DragEnter, T.DragMove, T.Drop) and self.real() and paths_in(event.mimeData()):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            if event.type() == T.Drop:
+                from .files import drop_moves
+                paths = paths_in(event.mimeData())
+                self.app.drop(paths, self.path, drop_moves(event, paths, self.path))
+            return True
+        return False
+
+    def real(self):
+        return self.path not in core.SPECIAL
+
+    def view(self):
+        return self.details if self.app.settings["view"] == "details" else self.icons
+
+    def focus(self):
+        (self.view() if self.currentWidget() in (self.details, self.icons) else self).setFocus()
+
+    def selected(self):
+        rows = sorted({i.row() for i in self.details.selectionModel().selectedIndexes()})
+        return [self.model.rows[r] for r in rows if r < len(self.model.rows)]
+
+    def select(self, paths, scroll=True):
+        chosen = QItemSelection()
+        rows = [self.model.where[p] for p in paths if p in self.model.where]
+        for r in rows:
+            chosen.select(self.model.index(r, 0), self.model.index(r, 4))
+        sm = self.details.selectionModel()
+        sm.select(chosen, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        if rows:
+            sm.setCurrentIndex(self.model.index(rows[0], 0), QItemSelectionModel.SelectionFlag.NoUpdate)
+            if scroll:
+                self.view().scrollTo(self.model.index(rows[0], 0))
+
+    # ---- loading
+    def show_place(self):
+        """Go to self.path afresh."""
+        self.words, self.want = "", []
+        self.model.fill([])
+        if self.watch.directories():
+            self.watch.removePaths(self.watch.directories())
+        self.arrange()
+        self.load()
+
+    def reload(self):
+        if self.words:
+            return
+        if self.view().busy_editing():
+            self.soon.start()
+            return
+        self.load(True)
+
+    def load(self, again=False):
+        self.token += 1
+        token, path, settings = self.token, self.path, self.app.settings
+        if path == core.PC:
+            self.computer.rebuild()
+            self.setCurrentWidget(self.computer)
+            return self.app.place_changed(self)
+        if path == core.NET:
+            shared = [d for d in self.app.drives if d.network]
+            self.say_empty("Browsing for shared computers isn't in this version yet. " + (
+                "Network folders that are already connected are listed under This PC." if shared else
+                "Network folders you connect with another app will show up under This PC."))
+            return self.app.place_changed(self)
+
+        def look():
+            if path == core.TRASH:
+                return core.list_trash_entries(settings), None
+            found = core.list_folder(path, settings)
+            try:
+                st = os.statvfs(path)
+                return found, st.f_bavail * st.f_frsize
+            except OSError:
+                return found, None
+        self.loading = True
+        background(look, lambda r: self.loaded(token, r, again), lambda e: self.failed(token, e))
+
+    def loaded(self, token, result, again):
+        if token != self.token:
+            return
+        self.loading = False
+        found, self.free = result
+        if self.view().busy_editing():
+            self.soon.start()
+            return
+        if self.real() and not self.watch.directories():
+            self.watch.addPath(self.path)
+        same = again and sorted(found, key=lambda e: e.path) == sorted(self.model.all, key=lambda e: e.path)
+        if not same:
+            keep = [e.path for e in self.selected()]
+            view = self.view()
+            at = view.verticalScrollBar().value(), view.horizontalScrollBar().value()
+            self.model.fill(found)
+            if again:
+                self.select(keep, False)
+                view.verticalScrollBar().setValue(at[0])
+                view.horizontalScrollBar().setValue(at[1])
+        self.show_right_page()
+        if self.want and any(p in self.model.where for p in self.want):
+            self.select(self.want)
+            self.want = []
+        if self.edit_next in self.model.where:
+            index = self.model.index(self.model.where[self.edit_next], 0)
+            self.edit_next = ""
+            self.view().setFocus()
+            self.view().edit(index)
+        self.app.place_changed(self)
+
+    def show_right_page(self):
+        if self.model.rows:
+            self.setCurrentWidget(self.view())
+        elif self.words:
+            self.say_empty("Searching…" if self.loading else f"Nothing here matches “{self.words}”.")
+        else:
+            self.say_empty("The Trash is empty." if self.path == core.TRASH else "This folder is empty." +
+                           (" It has hidden files." if self.model.all else ""))
+
+    def failed(self, token, error):
+        if token != self.token:
+            return
+        self.loading, self.free = False, None
+        self.model.fill([])
+        if isinstance(error, PermissionError):
+            self.say_empty("This folder belongs to the system or another user, so it can't be opened here.")
+        elif isinstance(error, FileNotFoundError):
+            self.say_empty("This folder is no longer there. It may have been moved or deleted, or its drive was removed.")
+        else:
+            self.say_empty(ops.explain(error, self.path))
+        self.app.place_changed(self)
+
+    def say_empty(self, text):
+        self.note_words.setText(text)
+        self.setCurrentWidget(self.note)
+
+    # ---- searching
+    def search(self, words):
+        self.token += 1
+        self.words = words
+        self.model.fill([])
+        if not words:
+            self.show_place()
+            return
+        token, path, settings = self.token, self.path, self.app.settings
+        hidden, root = settings["hidden"], core.HOME if path == core.PC else path
+
+        def look():
+            if path == core.TRASH:
+                low = words.lower().split()
+                return [e for e in core.list_trash_entries(settings) if all(w in e.name.lower() for w in low)]
+            return list(core.search(root, words, settings, hidden, lambda: token != self.token))
+
+        def done(found):
+            if token == self.token:
+                self.loading = False
+                self.model.fill(found)
+                self.show_right_page()
+                self.app.place_changed(self)
+        self.loading = True
+        self.arrange()
+        self.show_right_page()
+        background(look, done, lambda e: self.failed(token, e))
+
+    # ---- layout
+    def arrange(self):
+        self.model.location = "Original location" if self.path == core.TRASH else "Folder" if self.words else ""
+        self.details.setColumnHidden(4, not self.model.location)
+        self.details.fit()
+        s = self.app.settings
+        head = self.details.header()
+        head.setSortIndicator(list(SORTS).index(s["sort"]),
+                              Qt.SortOrder.DescendingOrder if s["descending"] else Qt.SortOrder.AscendingOrder)
+        if s["view"] != "details":
+            self.icons.arrange()
+        if self.currentWidget() in (self.details, self.icons):
+            self.setCurrentWidget(self.view())
+
+    def resort(self):
+        keep = [e.path for e in self.selected()]
+        self.model.fill(self.model.all)
+        self.select(keep)
+        self.arrange()
+        if self.path not in (core.PC, core.NET) and not self.loading:
+            self.show_right_page()
+
+    def sort_by(self, n):
+        keys = list(SORTS)
+        if n < len(keys):
+            s = self.app.settings
+            self.app.set_sort(keys[n], not s["descending"] if s["sort"] == keys[n] else False)
+        else:
+            self.arrange()
+
+
+class Strip(QWidget):
+    """The top row: tabs, and room to drag the window by."""
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.window().windowHandle().startSystemMove()
+
+    def mouseDoubleClickEvent(self, event):
+        self.window().toggle_max()
+
+
+class Tabs(QTabBar):
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton:
+            i = self.tabAt(event.position().toPoint())
+            if i >= 0:
+                self.tabCloseRequested.emit(i)
+            return
+        if self.tabAt(event.position().toPoint()) < 0:
+            event.ignore()
+            return
+        super().mousePressEvent(event)
+
+
+class Window(QWidget):
+    EDGE = 5
+
+    def __init__(self, path=None, select=None):
+        super().__init__()
+        self.settings = core.Settings()
+        self.dirs, self.drives, self.cut, self.apps = core.user_dirs(), [core.Drive("Linux System", "/", letter="C")], set(), {}
+        self.thumbs = Thumbs()
+        self.runner = Runner(self)
+        self.steps, self.current, self.colors = [], None, style.LIGHT
+        self.setObjectName("window")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setWindowTitle("SMC Explorer")
+        self.setWindowIcon(app_icon())
+        self.setMinimumSize(620, 420)
+        if not self.settings["frame"]:
+            self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        self.setMouseTracking(True)
+        self.runner.progressed.connect(self.show_progress)
+        self.runner.count.connect(self.job_changed)
+        self.build()
+        self.restyle()
+        size = self.settings["geometry"].split("x")
+        self.resize(*(max(620, min(5000, int(x))) if i == 0 else max(420, min(4000, int(x))) for i, x in enumerate(size))
+                    if len(size) == 2 and all(x.isdigit() for x in size) else (1180, 740))
+        self.new_tab(path or core.HOME)
+        if select:
+            self.pane().want = [select]
+        self.mounted = None
+        self.drive_timer = QTimer(self, interval=2500)
+        self.drive_timer.timeout.connect(self.check_drives)
+        self.drive_timer.start()
+        self.check_drives()
+        background(core.apps, lambda found: setattr(self, "apps", found))
+        self.update_timer = QTimer(self, interval=60 * 60 * 1000)       # notices when a day has passed
+        self.update_timer.timeout.connect(self.look_for_update)
+        self.update_timer.start()
+        QTimer.singleShot(5000, self.look_for_update)
+        QApplication.clipboard().dataChanged.connect(self.clipboard_changed)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(lambda _: self.restyle()) \
+            if hasattr(QGuiApplication.styleHints(), "colorSchemeChanged") else None
+
+    # ---------------------------------------------------------------- building
+    def build(self):
+        box = QVBoxLayout(self)
+        box.setContentsMargins(1, 1, 1, 1)
+        box.setSpacing(0)
+        self.strip = Strip()
+        self.strip.setObjectName("strip")
+        self.strip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.tux = QLabel()
+        self.tabs = Tabs()
+        self.tabs.setMovable(True)
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setIconSize(QSize(20, 20))
+        self.tabs.currentChanged.connect(self.tab_changed)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.plus = self.tool("plus", "New tab (Ctrl+T)", lambda: self.new_tab(core.HOME), size=16)
+        self.win = [self.tool("min", "Minimize", self.showMinimized, size=16),
+                    self.tool("max", "Maximize", self.toggle_max, size=16), self.tool("x", "Close", self.close, size=16)]
+        line = row(self.tux, self.tabs, self.plus, None, gap=4, margins=(12, 6, 0, 0))
+        for b in self.win:
+            b.setObjectName("winx" if b is self.win[2] else "win")
+            b.setFixedSize(44, 34)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setVisible(not self.settings["frame"])
+            line.addWidget(b)
+        line.setSpacing(0)
+        self.strip.setLayout(line)
+        box.addWidget(self.strip)
+
+        self.b_back = self.tool("back", "Back (Alt+Left)", self.go_back)
+        self.b_fwd = self.tool("fwd", "Forward (Alt+Right)", self.go_forward)
+        self.b_up = self.tool("up", "Up one folder (Alt+Up)", self.go_up)
+        self.b_refresh = self.tool("refresh", "Refresh (F5)", self.refresh)
+        self.address = Address(self)
+        self.address.go.connect(self.typed)
+        field = QFrame()
+        field.setObjectName("field")
+        field.setFixedHeight(38)
+        self.find = QLineEdit()
+        self.find.setAccessibleName("Search")
+        self.find.setClearButtonEnabled(True)
+        self.find.textChanged.connect(lambda _: self.find_timer.start())
+        self.find.returnPressed.connect(self.search_now)
+        self.find.installEventFilter(self)
+        self.find_timer = QTimer(self, singleShot=True, interval=450)
+        self.find_timer.timeout.connect(self.search_now)
+        self.find_icon = QLabel()
+        field.setLayout(row(self.find_icon, self.find, margins=(10, 0, 4, 0)))
+        field.setFixedWidth(240)
+        box.addLayout(row(self.b_back, self.b_fwd, self.b_up, self.b_refresh, self.address, field, gap=4,
+                          margins=(10, 8, 10, 6)))
+
+        tools = QFrame()
+        tools.setObjectName("tools")
+
+        def rule():
+            line = QFrame()
+            line.setObjectName("rule")
+            line.setFixedSize(1, 22)
+            return line
+        self.b_new = self.tool("new", "Make a new folder or file", None, "grn", "New")
+        self.b_new.setMenu(self.live_menu(self.fill_new))
+        self.b_cut = self.tool("cut", "Cut (Ctrl+X)", lambda: self.clip(True), "org")
+        self.b_copy = self.tool("copy", "Copy (Ctrl+C)", lambda: self.clip(False), "acc")
+        self.b_paste = self.tool("paste", "Paste (Ctrl+V)", self.paste, "grn")
+        self.b_rename = self.tool("rename", "Rename (F2)", self.rename, "vio")
+        self.b_delete = self.tool("delete", "Move to Trash (Delete)", self.delete, "red")
+        self.b_restore = self.tool("restore", "Put back where it was", self.restore, "grn", "Restore")
+        self.b_empty = self.tool("delete", "Delete everything in the Trash for good", self.empty_trash, "red", "Empty Trash")
+        self.b_extract = self.tool("extract", "Unpack this archive into this folder", self.extract_here, "org", "Extract")
+        self.b_color = self.tool("", "Change the color of the selected folders", None, "ink", "Folder color")
+        self.b_color.setIcon(icons.icon("folder", "orange"))
+        self.b_color.clicked.connect(self.color_menu)
+        self.b_sort = self.tool("sort", "Sort", None, "acc", "Sort")
+        self.b_sort.setMenu(self.live_menu(self.fill_sort))
+        self.b_view = self.tool("view", "Change how files are shown", None, "vio", "View")
+        self.b_view.setMenu(self.live_menu(self.fill_view))
+        self.b_more = self.tool("more", "More options", None, "ink")
+        self.b_more.setMenu(self.live_menu(self.fill_more))
+        for b in (self.b_new, self.b_sort, self.b_view, self.b_more):
+            b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.b_preview = self.tool("pane", "Show or hide the preview (Alt+P)", self.toggle_preview, "acc", "Preview")
+        self.b_preview.setCheckable(True)
+        self.b_preview.setChecked(self.settings["preview"])
+        tools.setLayout(row(self.b_new, rule(), self.b_restore, self.b_empty, self.b_cut, self.b_copy, self.b_paste,
+                            self.b_rename, self.b_delete, rule(), self.b_extract, self.b_color, self.b_sort, self.b_view, self.b_more, None,
+                            self.b_preview, gap=2, margins=(10, 0, 10, 7)))
+        self.words_buttons = [self.b_color, self.b_sort, self.b_view, self.b_preview]
+        box.addWidget(tools)
+
+        self.split = QSplitter()
+        self.split.setHandleWidth(1)
+        self.split.setChildrenCollapsible(False)
+        self.stack = QStackedWidget()
+        self.side = Side(self)
+        self.preview = Preview(self)
+        self.preview.setVisible(self.settings["preview"])
+        for w in (self.side, self.stack, self.preview):
+            self.split.addWidget(w)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([212, 720, 256])
+        box.addWidget(self.split, 1)
+
+        self.update_bar = QFrame()
+        self.update_bar.setObjectName("update")
+        self.update_words, self.update_version = label("", wrap=True), ""
+        get, skip = QPushButton("Get it"), QPushButton("Not now")
+        get.setObjectName("go")
+        get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(updates.PAGE)))
+        skip.clicked.connect(self.skip_update)
+        self.update_bar.setLayout(row(self.update_words, None, get, skip, margins=(14, 7, 10, 7)))
+        self.update_bar.hide()
+        box.addWidget(self.update_bar)
+
+        self.progress = QFrame()
+        self.progress.setObjectName("progress")
+        self.progress_words = label()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setTextVisible(False)
+        stop = QPushButton("Stop")
+        stop.clicked.connect(self.stop_job)
+        self.progress.setLayout(row(self.progress_words, self.progress_bar, stop, gap=14, margins=(14, 7, 10, 7)))
+        self.progress_words.setMinimumWidth(320)
+        self.progress.hide()
+        self.progress_timer = QTimer(self, singleShot=True, interval=500)
+        self.progress_timer.timeout.connect(lambda: self.progress.setVisible(bool(self.runner.job)))
+        box.addWidget(self.progress)
+
+        status = QFrame()
+        status.setObjectName("status")
+        self.status, self.status_picked, self.status_free = label(), label(), label()
+        status.setLayout(row(self.status, self.status_picked, None, self.status_free, gap=18, margins=(14, 4, 14, 4)))
+        box.addWidget(status)
+        self.toast = Toast(self)
+
+        for keys, act in (("Alt+Left", self.go_back), ("Backspace", self.go_back), ("Alt+Right", self.go_forward),
+                          ("Alt+Up", self.go_up), ("F5", self.refresh), ("Ctrl+T", lambda: self.new_tab(self.pane().path)),
+                          ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
+                          ("Ctrl+Tab", lambda: self.next_tab(1)), ("Ctrl+Shift+Tab", lambda: self.next_tab(-1)),
+                          ("Ctrl+L", self.address.edit), ("Alt+D", self.address.edit), ("Ctrl+F", self.find.setFocus),
+                          ("F3", self.find.setFocus), ("Ctrl+N", lambda: open_window(self.pane().path)),
+                          ("Ctrl+Shift+N", self.make_folder), ("Ctrl+X", lambda: self.clip(True)),
+                          ("Ctrl+C", lambda: self.clip(False)), ("Ctrl+V", self.paste), ("Ctrl+Z", self.undo),
+                          ("Ctrl+A", lambda: self.pane().view().selectAll()), ("F2", self.rename), ("Delete", self.delete),
+                          ("Ctrl+H", lambda: self.flip("hidden")), ("Alt+P", self.toggle_preview),
+                          ("Alt+Return", self.properties), ("F1", self.open_guide)):
+            action = QAction(self)
+            action.setShortcut(QKeySequence(keys))
+            action.triggered.connect(lambda _=False, a=act: a())
+            self.addAction(action)
+
+    def tool(self, icon, tip, act, color="ink", text="", size=20):
+        b = QToolButton()
+        b.tool_look = (icon, color)
+        b.setToolTip(tip)
+        b.setAccessibleName(text or tip.split(" (")[0])
+        b.setIconSize(QSize(size, size))
+        if text:
+            b.setText(text)
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        if act:
+            b.clicked.connect(lambda _=False: act())
+        return b
+
+    def restyle(self):
+        theme = self.settings["theme"]
+        if theme == "system":
+            hints = QGuiApplication.styleHints()
+            dark = hints.colorScheme() == Qt.ColorScheme.Dark if hasattr(hints, "colorScheme") else system_dark
+        else:
+            dark = theme == "dark"
+        c = self.colors = style.DARK if dark else style.LIGHT
+        QApplication.setPalette(style.palette(c))
+        QApplication.instance().setStyleSheet(style.sheet(c))
+        for b in self.findChildren(QToolButton):
+            look = getattr(b, "tool_look", None)
+            if look and look[0]:
+                b.setIcon(icons.tool(look[0], c[look[1]], c["off"]))
+        self.find_icon.setPixmap(icons.tool("find", c["acc"]).pixmap(18, 18))
+        self.tux.setPixmap(icons.pixmap("tux", size=26, ratio=self.devicePixelRatioF()))
+        for i in range(self.tabs.count()):
+            self.close_button(i)
+        for pane in self.panes():
+            pane.model.redraw()
+        if self.current:
+            self.side.rebuild()
+            self.selection_changed(self.pane())
+
+    # ---------------------------------------------------------------- the frame we draw ourselves
+    def _edges(self, at):
+        if self.settings["frame"] or self.isMaximized() or self.isFullScreen():
+            return Qt.Edge(0)
+        e, n = Qt.Edge(0), self.EDGE
+        if at.x() < n:
+            e |= Qt.Edge.LeftEdge
+        elif at.x() >= self.width() - n:
+            e |= Qt.Edge.RightEdge
+        if at.y() < n:
+            e |= Qt.Edge.TopEdge
+        elif at.y() >= self.height() - n:
+            e |= Qt.Edge.BottomEdge
+        return e
+
+    def edge_event(self, event):
+        """Called for every mouse event in this window. True if it was used to resize."""
+        if event.type() not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress):
+            return False
+        if event.type() == QEvent.Type.MouseMove and event.buttons():
+            return False
+        edges = self._edges(self.mapFromGlobal(event.globalPosition().toPoint()))
+        L, R, T, B = Qt.Edge.LeftEdge, Qt.Edge.RightEdge, Qt.Edge.TopEdge, Qt.Edge.BottomEdge
+        S = Qt.CursorShape
+        shape = S.SizeFDiagCursor if edges in (L | T, R | B) else S.SizeBDiagCursor if edges in (R | T, L | B) else \
+            S.SizeHorCursor if edges in (L, R) else S.SizeVerCursor if edges in (T, B) else None
+        if event.type() == QEvent.Type.MouseMove:
+            now = QApplication.overrideCursor()
+            if shape is None:
+                if now:
+                    QApplication.restoreOverrideCursor()
+            elif not now:
+                QApplication.setOverrideCursor(QCursor(shape))
+            elif now.shape() != shape:
+                QApplication.changeOverrideCursor(QCursor(shape))
+            return False
+        if shape is not None and event.button() == Qt.MouseButton.LeftButton:
+            QApplication.restoreOverrideCursor()
+            return self.windowHandle().startSystemResize(edges)
+        return False
+
+    def leaveEvent(self, event):
+        while QApplication.overrideCursor():
+            QApplication.restoreOverrideCursor()
+        super().leaveEvent(event)
+
+    def toggle_max(self):
+        self.showNormal() if self.isMaximized() else self.showMaximized()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.toast.place()
+        wide = self.width() > 900
+        for b in self.words_buttons:
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if wide else
+                                 Qt.ToolButtonStyle.ToolButtonIconOnly)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.BackButton:
+            self.go_back()
+        elif event.button() == Qt.MouseButton.ForwardButton:
+            self.go_forward()
+        super().mousePressEvent(event)
+
+    def closeEvent(self, event):
+        if self.runner.job or self.runner.queue:
+            answer = QMessageBox.question(self, "Still working", "Files are still being copied or moved. Stop now and close?\n\n"
+                                          "Anything already finished stays, and nothing is left half copied.")
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.runner.queue.clear()
+            if self.runner.job:
+                self.runner.job.cancelled = True
+                self.setEnabled(False)
+                self.runner.ended.connect(lambda *_: self.close())
+                event.ignore()
+                return
+        if not self.isMaximized():
+            self.settings["geometry"] = f"{self.width()}x{self.height()}"
+        self.settings.save()
+        for pane in self.panes():
+            pane.token += 1                     # stops searches
+        if self in windows:
+            windows.remove(self)
+        event.accept()
+
+    # ---------------------------------------------------------------- tabs and going places
+    def panes(self):
+        return [self.stack.widget(i) for i in range(self.stack.count())]
+
+    def pane(self):
+        return self.current
+
+    def tab_of(self, pane):
+        return next((i for i in range(self.tabs.count()) if self.tabs.tabData(i) is pane), -1)
+
+    def close_button(self, i):
+        b = QToolButton()
+        b.setIcon(icons.tool("x", self.colors["ink"], size=14))
+        b.setIconSize(QSize(14, 14))
+        b.setAccessibleName("Close tab")
+        b.setToolTip("Close tab (Ctrl+W)")
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        pane = self.tabs.tabData(i)
+        b.clicked.connect(lambda: self.close_tab(self.tab_of(pane)))
+        self.tabs.setTabButton(i, QTabBar.ButtonPosition.RightSide, b)
+
+    def new_tab(self, path):
+        pane = Pane(self, path)
+        self.stack.addWidget(pane)
+        self.tabs.blockSignals(True)
+        i = self.tabs.addTab("")
+        self.tabs.setTabData(i, pane)
+        self.tabs.setCurrentIndex(i)
+        self.tabs.blockSignals(False)
+        self.close_button(i)
+        self.tab_changed(i)
+        pane.show_place()
+        self.name_tab(pane)
+
+    def tab_changed(self, i):
+        pane = self.tabs.tabData(i)
+        if not pane:
+            return
+        self.find_timer.stop()
+        self.current = pane
+        self.stack.setCurrentWidget(pane)
+        self.find.blockSignals(True)
+        self.find.setText(pane.words)
+        self.find.blockSignals(False)
+        pane.arrange()
+        self.show_where()
+        pane.focus()
+
+    def next_tab(self, step):
+        self.tabs.setCurrentIndex((self.tabs.currentIndex() + step) % self.tabs.count())
+
+    def close_tab(self, i):
+        if i < 0:
+            return
+        if self.tabs.count() == 1:
+            self.close()
+            return
+        pane = self.tabs.tabData(i)
+        pane.token += 1
+        self.tabs.removeTab(i)
+        self.stack.removeWidget(pane)
+        pane.deleteLater()
+        self.tab_changed(self.tabs.currentIndex())
+
+    def folder_look(self, path):
+        if path in core.SPECIAL:
+            return ({core.PC: "pc", core.NET: "net", core.TRASH: "trash"}[path],)
+        for d in self.drives:
+            if d.mount == path:
+                from .parts import drive_look
+                return drive_look(d)
+        name = os.path.basename(path)
+        return icons.look_of(core.Entry(name, path, True, 0, 0, False,
+                                        color=core.read_tag(path, core.COLOR, self.settings),
+                                        icon=core.read_tag(path, core.ICON, self.settings)), self.dirs)
+
+    def name_tab(self, pane):
+        i = self.tab_of(pane)
+        if i >= 0:
+            name = core.place_name(pane.path, self.drives, self.settings["letters"])
+            self.tabs.setTabText(i, name.replace("&", "&&").replace("\n", " "))
+            self.tabs.setTabIcon(i, icons.icon(*self.folder_look(pane.path)))
+            self.tabs.setTabToolTip(i, "" if pane.path in core.SPECIAL else pane.path)
+
+    def show_where(self):
+        pane, s = self.pane(), self.settings
+        self.name_tab(pane)
+        name = core.place_name(pane.path, self.drives, s["letters"])
+        self.setWindowTitle(f"{name} - SMC Explorer")
+        self.address.show_path(core.crumbs(pane.path, self.drives, s["letters"]))
+        self.find.setPlaceholderText(f"Search {name}")
+        self.b_back.setEnabled(bool(pane.back))
+        self.b_fwd.setEnabled(bool(pane.fwd))
+        self.b_up.setEnabled(core.parent(pane.path, self.drives) is not None)
+        self.side.mark()
+        self.selection_changed(pane)
+
+    def place_changed(self, pane):
+        if pane is self.pane():
+            self.selection_changed(pane)
+
+    def visit(self, path, select=None):
+        pane = self.pane()
+        pane.path = path
+        self.find.blockSignals(True)
+        self.find.clear()
+        self.find.blockSignals(False)
+        self.find_timer.stop()
+        pane.show_place()
+        if select:
+            pane.want = [select]
+        self.show_where()
+        pane.focus()
+
+    def go(self, path, select=None):
+        pane = self.pane()
+        if path == pane.path and not pane.words:
+            return
+        if path != pane.path:
+            pane.back.append(pane.path)
+            pane.fwd.clear()
+        self.visit(path, select)
+
+    def go_back(self):
+        pane = self.pane()
+        if pane.back:
+            was = pane.path
+            pane.fwd.append(was)
+            self.visit(pane.back.pop(), was)
+
+    def go_forward(self):
+        pane = self.pane()
+        if pane.fwd:
+            pane.back.append(pane.path)
+            self.visit(pane.fwd.pop())
+
+    def go_up(self):
+        up = core.parent(self.pane().path, self.drives)
+        if up:
+            self.go(up, self.pane().path)
+
+    def refresh(self):
+        self.dirs = core.user_dirs()
+        self.mounted = None
+        self.check_drives()
+        pane = self.pane()
+        pane.search(pane.words) if pane.words else pane.load(True)
+
+    def typed(self, text):
+        """An address that was typed, or a folder button that was clicked."""
+        if text in core.SPECIAL:
+            return self.go(text)
+        special = {v.lower(): k for k, v in core.SPECIAL.items()} | {"home": core.HOME}
+        if text.lower() in special:
+            return self.go(special[text.lower()])
+        if text.startswith("file://"):
+            text = QUrl(text).toLocalFile()
+        path = os.path.expanduser(text)
+        if not os.path.isabs(path) and self.pane().real():
+            path = os.path.join(self.pane().path, path)
+        path = os.path.normpath(path)
+        if os.path.isdir(path):
+            self.go(path)
+        elif os.path.lexists(path):
+            self.go(os.path.dirname(path), path)
+        else:
+            self.toast.say(f"Can't find “{text}”. Check the spelling.")
+
+    def search_now(self):
+        self.find_timer.stop()
+        words, pane = self.find.text().strip(), self.pane()
+        if words != pane.words and pane.path != core.NET:
+            pane.search(words)
+            self.selection_changed(pane)
+
+    def eventFilter(self, who, event):
+        if who is self.find and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self.find.clear()
+                self.search_now()
+                self.pane().focus()
+                return True
+            if event.key() == Qt.Key.Key_Down:
+                self.pane().focus()
+                return True
+        return False
+
+    # ---------------------------------------------------------------- drives
+    def check_drives(self):
+        now = core.fingerprint()
+        if now == self.mounted:
+            return
+        self.mounted = now
+
+        def found(drives):
+            if drives == self.drives and self.side.count():
+                return
+            self.drives = drives
+            self.side.rebuild()
+            for pane in self.panes():
+                if pane.path == core.PC:
+                    pane.load()
+                elif pane.real() and not os.path.isdir(pane.path):
+                    pane.reload()
+                self.name_tab(pane)
+            self.show_where()
+        background(core.drives, found, lambda _: self.side.rebuild())
+
+    def open_drive(self, drive):
+        self.toast.say(f"Opening {drive.name}…")
+
+        def opened(where):
+            self.toast.hide()
+            self.mounted = None
+            self.check_drives()
+            self.go(where)
+        background(lambda: core.open_drive(drive.device), opened, lambda e: self.trouble(str(e)))
+
+    def eject(self, drive):
+        if self.runner.job:
+            return self.toast.say("Wait until the files have finished copying, then try again.")
+        for pane in self.panes():               # so we aren't the one keeping it busy
+            if pane.path == drive.mount or pane.path.startswith(drive.mount + "/"):
+                pane.path = core.PC
+                pane.back.clear()
+                pane.fwd.clear()
+                pane.show_place()
+                self.name_tab(pane)
+        self.show_where()
+        self.toast.say(f"Finishing with {drive.name}…")
+        background(lambda: core.eject(drive.device), lambda _: self.toast.say(f"You can unplug {drive.name} now."),
+                   lambda e: (self.toast.hide(), self.trouble(str(e))))
+
+    # ---------------------------------------------------------------- what is selected
+    def can_write(self):
+        return self.pane().real() and not self.pane().words
+
+    def selection_changed(self, pane):
+        if pane is not self.pane():
+            return
+        chosen, trash = pane.selected(), pane.path == core.TRASH
+        some = bool(chosen)
+        for b in (self.b_cut, self.b_copy, self.b_delete):
+            b.setEnabled(some)
+        self.b_rename.setEnabled(len(chosen) == 1)
+        self.b_paste.setEnabled(self.can_write() and bool(paths_in(QApplication.clipboard().mimeData())))
+        self.b_new.setEnabled(self.can_write())
+        self.b_color.setEnabled(any(e.folder for e in chosen))
+        for b in (self.b_cut, self.b_copy, self.b_paste, self.b_rename, self.b_delete):
+            b.setVisible(not trash)
+        packed = self.packed(chosen)
+        self.b_extract.setVisible(packed and not trash)
+        self.b_color.setVisible(not packed and not trash)
+        self.b_restore.setVisible(trash)
+        self.b_restore.setEnabled(some)
+        self.b_empty.setVisible(trash)
+        self.b_empty.setEnabled(bool(pane.model.all))
+        shown = len(pane.model.rows)
+        self.status.setText("" if pane.path in (core.PC, core.NET) and not pane.words else
+                            f"{core.count_text(shown, 'match' if shown == 1 else 'matche')}" if pane.words else
+                            core.count_text(shown))
+        size = sum(e.size for e in chosen)
+        self.status_picked.setText(f"{len(chosen):,} selected" + (f", {core.size_text(size)}" if size else "") if some else "")
+        self.status_free.setText(f"{core.size_text(pane.free)} free" if pane.real() and pane.free is not None else "")
+        if self.preview.isVisible() or self.settings["preview"]:
+            self.preview.show_items(chosen)
+
+    def open_entries(self, chosen):
+        if len(chosen) > 12:
+            answer = QMessageBox.question(self, "Open many", f"Open all {len(chosen)} items at once?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        if any(e.trashed for e in chosen):
+            return self.toast.say("Restore it from the Trash to open it.")
+        folders = [e for e in chosen if e.folder]
+        for e in chosen:
+            if e.broken:
+                self.toast.say(f"“{e.name}” points to something that's no longer there.")
+            elif not e.folder and not QDesktopServices.openUrl(QUrl.fromLocalFile(e.path)):
+                self.toast.say(f"No app is set up to open “{e.name}”. Try right-click, Open with.")
+        if len(folders) == 1:
+            self.go(folders[0].path)
+        else:
+            for e in folders:
+                self.new_tab(e.path)
+
+    # ---------------------------------------------------------------- menus
+    def live_menu(self, fill):
+        menu = QMenu(self)
+        menu.aboutToShow.connect(lambda: (menu.clear(), fill(menu)))
+        return menu
+
+    def pop_menu(self, rows, under=None, at=None):
+        menu = QMenu(self)
+        for words, act in rows:
+            menu.addAction(words.replace("&", "&&"), act)
+        menu.exec(at or under.mapToGlobal(under.rect().bottomLeft()))
+
+    @staticmethod
+    def add(menu, words, act, keys="", on=True, tick=None):
+        a = menu.addAction(words.replace("&", "&&") + (f"\t{keys}" if keys else ""), act)
+        a.setEnabled(on)
+        if tick is not None:
+            a.setCheckable(True)
+            a.setChecked(tick)
+        return a
+
+    def fill_new(self, menu):
+        self.add(menu, "Folder", self.make_folder, "Ctrl+Shift+N")
+        menu.addSeparator()
+        self.add(menu, "Text file", lambda: self.make_file("New text file.txt"))
+        self.add(menu, "Document", lambda: self.make_file("New document.docx", blank_document()))
+        templates = Path(core.HOME, "Templates")
+        try:
+            found = sorted(p for p in templates.iterdir() if p.is_file() and not p.name.startswith("."))[:15]
+        except OSError:
+            found = []
+        if found:
+            menu.addSeparator()
+        for p in found:
+            self.add(menu, p.stem, lambda p=p: self.make_file(p.name, p.read_bytes()))
+
+    def fill_sort(self, menu):
+        s = self.settings
+        for key, words in SORTS.items():
+            self.add(menu, words, lambda k=key: self.set_sort(k, s["descending"]), tick=s["sort"] == key)
+        menu.addSeparator()
+        self.add(menu, "Ascending", lambda: self.set_sort(s["sort"], False), tick=not s["descending"])
+        self.add(menu, "Descending", lambda: self.set_sort(s["sort"], True), tick=s["descending"])
+
+    def fill_view(self, menu):
+        s = self.settings
+        for key, shape in VIEWS.items():
+            self.add(menu, shape[0], lambda k=key: self.set_view(k), tick=s["view"] == key)
+        menu.addSeparator()
+        self.add(menu, "Hidden files", lambda: self.flip("hidden"), "Ctrl+H", tick=s["hidden"])
+        self.add(menu, "File name extensions", lambda: self.flip("extensions"), tick=s["extensions"])
+        self.add(menu, "Drive letters", lambda: self.flip("letters"), tick=s["letters"])
+
+    def fill_more(self, menu):
+        s = self.settings
+        self.add(menu, "Undo", self.undo, "Ctrl+Z", bool(self.steps))
+        self.add(menu, "Select all", lambda: self.pane().view().selectAll(), "Ctrl+A")
+        self.add(menu, "New window", lambda: open_window(self.pane().path), "Ctrl+N")
+        menu.addSeparator()
+        for key, words in (("light", "Light theme"), ("dark", "Dark theme"), ("system", "Match the system theme")):
+            self.add(menu, words, lambda k=key: self.set_theme(k), tick=s["theme"] == key)
+        self.add(menu, "Standard window title bar", self.toggle_frame, tick=s["frame"])
+        menu.addSeparator()
+        self.add(menu, "User guide (PDF)", self.open_guide, "F1")
+        self.add(menu, "Check for updates", lambda: self.about(True))
+        self.add(menu, "Tell me about new versions", self.toggle_updates, tick=updates.load()["check"])
+        self.add(menu, "About SMC Explorer", self.about)
+
+    def color_menu(self):
+        chosen = [e for e in self.pane().selected() if e.folder]
+        if chosen:
+            box = QDialog(self, Qt.WindowType.Popup)
+            box.setLayout(swatches(self, chosen, 5, box.close))
+            box.move(self.b_color.mapToGlobal(self.b_color.rect().bottomLeft()))
+            box.show()
+            self.color_box = box
+
+    def item_menu(self, at, on_item):
+        pane, menu = self.pane(), QMenu(self)
+        chosen = pane.selected() if on_item else []
+        add = lambda *a, **k: self.add(menu, *a, **k)
+        if pane.path == core.TRASH:
+            if chosen:
+                add("Restore", self.restore)
+                add("Delete for good…", self.delete_for_good)
+                menu.addSeparator()
+                add("Properties", self.properties, "Alt+Enter")
+            else:
+                add("Empty Trash…", self.empty_trash, on=bool(pane.model.all))
+            menu.exec(at)
+            return
+        if not chosen:
+            write = self.can_write()
+            new = menu.addMenu("New")
+            self.fill_new(new)
+            new.setEnabled(write)
+            add("Paste", self.paste, "Ctrl+V", self.b_paste.isEnabled())
+            add("Undo", self.undo, "Ctrl+Z", bool(self.steps))
+            menu.addSeparator()
+            view, sort = menu.addMenu("View"), menu.addMenu("Sort")
+            self.fill_view(view)
+            self.fill_sort(sort)
+            add("Refresh", self.refresh, "F5")
+            add("Select all", pane.view().selectAll, "Ctrl+A")
+            if pane.real():
+                menu.addSeparator()
+                add("Properties", lambda: Properties(self, [self.entry_here()]).exec(), "Alt+Enter")
+            menu.exec(at)
+            return
+        one = chosen[0] if len(chosen) == 1 else None
+        add("Open", lambda: self.open_entries(chosen), "Enter")
+        if one and one.folder:
+            add("Open in new tab", lambda: self.new_tab(one.path))
+            add("Open in new window", lambda: open_window(one.path))
+        if self.packed(chosen):
+            add("Extract here", self.extract_here)
+            add("Extract to…", self.extract_to)
+        if not any(e.folder for e in chosen):
+            self.open_with(menu.addMenu("Open with"), chosen)
+        if pane.words and one:
+            add("Show in its folder", lambda: self.go(os.path.dirname(one.path), one.path))
+        menu.addSeparator()
+        add("Cut", lambda: self.clip(True), "Ctrl+X")
+        add("Copy", lambda: self.clip(False), "Ctrl+C")
+        add("Copy path", lambda: QApplication.clipboard().setText("\n".join(e.path for e in chosen)))
+        if one and one.folder:
+            add("Paste into this folder", lambda: self.paste(one.path),
+                on=bool(paths_in(QApplication.clipboard().mimeData())))
+        add("Compress to ZIP", self.compress)
+        menu.addSeparator()
+        add("Rename", self.rename, "F2", one is not None)
+        add("Move to Trash", self.delete, "Delete")
+        folders = [e for e in chosen if e.folder]
+        if folders:
+            menu.addSeparator()
+            colors = menu.addMenu("Folder color")
+            for name in icons.COLORS:
+                a = colors.addAction(name.capitalize(), lambda n=name: self.paint_folders(folders, n))
+                a.setIcon(icons.icon("folder", name))
+            colors.addSeparator()
+            colors.addAction("Back to normal", lambda: self.paint_folders(folders, ""))
+        if folders and len(folders) == len(chosen):
+            add("Change icon…", lambda: choose_icon(self, folders, self))
+        if one and one.folder:
+            add("Unpin from sidebar" if one.path in self.settings["pins"] else "Pin to sidebar", lambda: self.pin(one.path))
+        menu.addSeparator()
+        add("Properties", self.properties, "Alt+Enter")
+        menu.exec(at)
+
+    def entry_here(self):
+        path = self.pane().path
+        return core.make_entry(path, core.place_name(path, self.drives), self.settings)
+
+    def open_with(self, menu, chosen):
+        from PyQt6.QtCore import QMimeDatabase
+        mime = QMimeDatabase().mimeTypeForFile(chosen[0].path)
+        kinds = [mime.name(), *mime.aliases(), *mime.allAncestors()]
+        paths, shown = [e.path for e in chosen], set()
+        for kind in kinds:
+            for key, (name, file, types) in sorted(self.apps.items(), key=lambda x: x[1][0].lower()):
+                if kind in types and name not in shown and len(shown) < 12:
+                    shown.add(name)
+                    menu.addAction(name.replace("&", "&&"), lambda f=file: core.run_with(f, paths))
+        if shown:
+            menu.addSeparator()
+        menu.addAction("Another app…", lambda: self.pick_app(paths))
+
+    def pick_app(self, paths):
+        names = {}
+        for name, file, _ in self.apps.values():
+            names.setdefault(name, file)
+        name, ok = QInputDialog.getItem(self, "Open with", "Choose an app:", sorted(names, key=str.lower), 0, False)
+        if ok and name:
+            core.run_with(names[name], paths)
+
+    # ---------------------------------------------------------------- settings
+    def set_view(self, view):
+        self.settings.set(view=view)
+        keep = [e.path for e in self.pane().selected()]
+        self.pane().arrange()
+        self.pane().select(keep)
+        self.pane().focus()
+
+    def set_sort(self, key, descending):
+        self.settings.set(sort=key, descending=descending)
+        for pane in self.panes():
+            pane.resort()
+
+    def flip(self, key):
+        self.settings.set(**{key: not self.settings[key]})
+        if key == "letters":
+            self.side.rebuild()
+            for pane in self.panes():
+                self.name_tab(pane)
+                if pane.path == core.PC:
+                    pane.load()
+            self.show_where()
+        else:
+            for pane in self.panes():
+                pane.resort()
+            self.selection_changed(self.pane())
+
+    def set_theme(self, theme):
+        self.settings.set(theme=theme)
+        for w in windows:
+            w.settings["theme"] = theme
+            w.restyle()
+
+    def toggle_frame(self):
+        self.settings.set(frame=not self.settings["frame"])
+        for b in self.win:
+            b.setVisible(not self.settings["frame"])
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, not self.settings["frame"])
+        self.show()
+
+    def toggle_preview(self):
+        self.settings.set(preview=not self.settings["preview"])
+        self.preview.setVisible(self.settings["preview"])
+        self.b_preview.setChecked(self.settings["preview"])
+        self.selection_changed(self.pane())
+
+    def columns_changed(self, pane):
+        if pane is self.pane():
+            self.settings["columns"] = [pane.details.columnWidth(n) or 260 for n in range(5)]
+
+    def pin(self, path):
+        pins = self.settings["pins"]
+        pins.remove(path) if path in pins else pins.append(path)
+        self.settings.save()
+        self.side.rebuild()
+
+    def paint_folders(self, chosen, color):
+        self.dress(chosen, core.COLOR, "color", color)
+        pictures = [e for e in chosen if e.icon and not e.icon.startswith("symbol:")]
+        if color and pictures:                  # a picture would hide the color that was just asked for
+            self.dress(pictures, core.ICON, "icon", "")
+
+    def set_folder_icon(self, chosen, icon):
+        self.dress(chosen, core.ICON, "icon", icon)
+
+    def dress(self, chosen, tag, part, value):
+        """Give folders a color or an icon, and show it everywhere they appear."""
+        paths = {e.path for e in chosen if e.folder}
+        for e in chosen:
+            if e.folder:
+                core.write_tag(e.path, tag, value, self.settings)
+                setattr(e, part, value)
+        for pane in self.panes():
+            for e in pane.model.all:
+                if e.path in paths:
+                    setattr(e, part, value)
+            pane.model.redraw()
+            self.name_tab(pane)
+            if pane.path == core.PC:
+                pane.load()
+        self.side.rebuild()
+        self.selection_changed(self.pane())
+
+    # ---------------------------------------------------------------- changing files
+    def trouble(self, text):
+        QMessageBox.warning(self, "SMC Explorer", text)
+
+    def run_job(self, words, work, done_words, select=True, undoing=False, after=None):
+        """work(job) in the background; done_words(job) is the message when something was done."""
+        def then(job, error):
+            if job.undo and not undoing:
+                self.steps = (self.steps + [job.undo])[-30:]
+            self.settings.save()
+            for w in windows:
+                for pane in w.panes():
+                    if pane.path == core.PC:
+                        pane.load()
+                    elif not pane.words:
+                        pane.load(True)
+            pane = self.pane()
+            here = [p for p in job.made if os.path.dirname(p) == pane.path]
+            if select and here:
+                pane.want = here
+            if after:
+                QTimer.singleShot(0, lambda: after(job))
+            if error:
+                self.toast.hide()
+                self.trouble(ops.explain(error))
+            elif job.errors:
+                self.toast.hide()
+                first = "\n\n".join(job.errors[:6])
+                more = f"\n\n…and {len(job.errors) - 6} more." if len(job.errors) > 6 else ""
+                self.trouble(("Some things couldn't be done:\n\n" if len(job.errors) > 1 else "") + first + more)
+            elif job.cancelled:
+                self.toast.say("Stopped. Anything already finished was kept.", bool(job.undo))
+            else:
+                text = done_words(job)
+                if text:
+                    self.toast.say(text, bool(job.undo) and not undoing)
+        self.runner.start(words, work, then)
+
+    def job_changed(self):
+        if self.runner.job:
+            self.progress_words.setText(self.runner.words)
+            self.progress_bar.setRange(0, 0)
+            self.progress_timer.start()
+        else:
+            self.progress_timer.stop()
+            self.progress.hide()
+
+    def show_progress(self, done, total, name):
+        if not self.runner.job or self.runner.job.cancelled:
+            return
+        waiting = f" ({len(self.runner.queue)} more waiting)" if self.runner.queue else ""
+        words = f"{self.runner.words}{waiting}: {name}" + (
+            f"  ({core.size_text(int(done))} of {core.size_text(int(total))})" if total else "")
+        self.progress_words.setText(self.progress_words.fontMetrics().elidedText(
+            words, Qt.TextElideMode.ElideMiddle, max(320, self.width() // 2)))
+        if total:
+            self.progress_bar.setRange(0, 1000)
+            self.progress_bar.setValue(min(1000, round(1000 * done / total)))
+
+    def stop_job(self):
+        if self.runner.job:
+            self.runner.job.cancelled = True
+            self.progress_words.setText("Stopping…")
+
+    @staticmethod
+    def named(paths):
+        return f"“{os.path.basename(paths[0])}”" if len(paths) == 1 else core.count_text(len(paths))
+
+    def clip(self, cut):
+        chosen = self.pane().selected()
+        if not chosen or self.pane().path == core.TRASH:
+            return
+        paths = [e.path for e in chosen]
+        QApplication.clipboard().setMimeData(mime_of(paths, cut))
+        for w in windows:
+            w.cut = set(paths) if cut else set()
+            for pane in w.panes():
+                pane.model.redraw()
+
+    def clipboard_changed(self):
+        data = QApplication.clipboard().mimeData()
+        if self.cut and set(paths_in(data)) != self.cut:
+            self.cut = set()
+            for pane in self.panes():
+                pane.model.redraw()
+        self.b_paste.setEnabled(self.can_write() and bool(paths_in(data)))
+
+    def paste(self, folder=None):
+        data = QApplication.clipboard().mimeData()
+        paths = paths_in(data)
+        if not paths or not (folder or self.can_write()):
+            return
+        cut = bytes(data.data("application/x-kde-cutselection")) == b"1" or \
+            bytes(data.data("x-special/gnome-copied-files")).startswith(b"cut")
+        self.transfer(paths, folder or self.pane().path, cut)
+        if cut:
+            QApplication.clipboard().clear()
+
+    # ---- archives
+    @staticmethod
+    def packed(chosen):
+        return bool(chosen) and all(not e.folder and not e.broken and archives.ending(e.name) for e in chosen)
+
+    def extract_here(self):
+        paths = [e.path for e in self.pane().selected()]
+        if paths and self.packed(self.pane().selected()):
+            self.extract(paths, os.path.dirname(paths[0]))
+
+    def extract_to(self):
+        paths = [e.path for e in self.pane().selected()]
+        folder = QFileDialog.getExistingDirectory(self, "Extract to", os.path.dirname(paths[0]))
+        if folder:
+            self.extract(paths, folder)
+
+    def extract(self, paths, folder, password=""):
+        locked = []
+
+        def work(job):
+            for n, path in enumerate(paths):
+                try:
+                    archives.extract(job, path, folder, password)
+                except archives.NeedPassword as e:
+                    locked.append((paths[n:], e.wrong))     # ask, then carry on from here
+                    return
+                except ops.Cancelled:
+                    return
+                except OSError as e:
+                    job._fail(e, path)
+
+        def words(job):
+            if not job.made:
+                return ""
+            return f"Extracted {self.named(job.made)}" + (
+                "" if folder == self.pane().path else f" to “{core.place_name(folder, self.drives)}”")
+
+        def after(job):
+            if locked and not job.cancelled:
+                rest, wrong = locked[0]
+                name = os.path.basename(rest[0])
+                text = "That password didn't work. Try again" if wrong and password else "This needs a password"
+                given, ok = QInputDialog.getText(self, "Password", f"{text}:\n{name}", QLineEdit.EchoMode.Password)
+                if ok and given:
+                    self.extract(rest, folder, given)
+        self.run_job("Extracting", work, words, after=after)
+
+    def compress(self):
+        pane, chosen = self.pane(), self.pane().selected()
+        if not chosen or pane.path == core.TRASH:
+            return
+        paths, one = [e.path for e in chosen], chosen[0]
+        folder = os.path.dirname(one.path)
+        stem = ops.split_name(one.name, one.folder)[0] if len(chosen) == 1 else os.path.basename(folder) or "Files"
+        started = updates.time.monotonic()
+
+        def work(job):
+            try:
+                archives.compress(job, paths, folder, f"{stem}.zip")
+            except ops.Cancelled:
+                pass
+
+        def after(job):                         # offer to name it, unless they have moved on to something else
+            if job.made and self.pane() is pane and pane.path == folder and not pane.words and \
+                    updates.time.monotonic() - started < 4 and self.isActiveWindow() and not pane.view().busy_editing():
+                pane.edit_next = job.made[0]
+        self.run_job("Compressing", work, lambda job: f"Made {self.named(job.made)}" if job.made else "", after=after)
+
+    def drop(self, paths, folder, move):
+        if folder == core.TRASH:
+            self.to_trash(paths)
+        else:
+            self.transfer(paths, folder, move)
+
+    def transfer(self, paths, folder, move):
+        def words(job):
+            n = len(job.made)
+            if not n:
+                return "Nothing was changed." if job.skipped else ""
+            return f"{'Moved' if move else 'Copied'} {self.named(job.made)} to “{core.place_name(folder, self.drives)}”"
+        self.run_job("Moving" if move else "Copying", lambda job: job.transfer(paths, folder, move), words)
+
+    def make(self, act):
+        if not self.can_write():
+            return
+        pane = self.pane()
+        try:
+            path, undo = act(pane.path)
+        except OSError as e:
+            return self.trouble(ops.explain(e, pane.path))
+        self.steps.append(undo)
+        if os.path.basename(path).startswith("."):
+            return pane.load(True)
+        pane.want, pane.edit_next = [path], path
+        pane.load(True)
+
+    def make_folder(self):
+        self.make(ops.new_folder)
+
+    def make_file(self, name, content=b""):
+        self.make(lambda folder: ops.new_file(folder, name, content))
+
+    def rename(self):
+        pane, chosen = self.pane(), self.pane().selected()
+        if len(chosen) == 1 and pane.path != core.TRASH:
+            pane.view().setFocus()
+            pane.view().edit(pane.model.index(pane.model.where[chosen[0].path], 0))
+
+    def renamed(self, e, name):
+        name = name.strip()
+        if not name or name == e.name:
+            return
+        try:
+            new, undo = ops.rename(e.path, name)
+        except OSError as error:
+            QTimer.singleShot(0, lambda: self.trouble(ops.explain(error, name)))
+            return
+        self.steps.append(undo)
+        s = self.settings
+        s["pins"][:] = [new + p[len(e.path):] if p == e.path or p.startswith(e.path + "/") else p for p in s["pins"]]
+        for kept in (s["colors"], s["icons"]):
+            for p in [p for p in kept if p == e.path or p.startswith(e.path + "/")]:
+                kept[new + p[len(e.path):]] = kept.pop(p)
+        s.save()
+        pane = self.pane()
+        pane.want = [new]
+        QTimer.singleShot(0, lambda: pane.search(pane.words) if pane.words else pane.load(True))
+        QTimer.singleShot(0, self.side.rebuild)
+
+    def delete(self):
+        chosen = self.pane().selected()
+        if self.pane().path == core.TRASH:
+            if chosen:
+                self.delete_for_good()
+        elif chosen:
+            self.to_trash([e.path for e in chosen])
+
+    def to_trash(self, paths):
+        self.run_job("Moving to the Trash", lambda job: job.trash_all(paths),
+                     lambda job: f"Moved {self.named(paths)} to the Trash", False)
+        if self.pane().words:
+            pane, gone = self.pane(), set(paths)
+            QTimer.singleShot(600, lambda: pane.words and pane.model.fill(
+                [e for e in pane.model.all if e.path not in gone or os.path.lexists(e.path)]))
+
+    def restore(self):
+        items = [e.trashed for e in self.pane().selected() if e.trashed]
+        if items:
+            self.run_job("Restoring", lambda job: job.restore_all(items),
+                         lambda job: f"Restored {self.named(job.made)} to where it was" if len(job.made) == 1 else
+                         f"Restored {self.named(job.made)} to where they were")
+
+    def delete_for_good(self, everything=False):
+        source = self.pane().model.all if everything else self.pane().selected()
+        items = [e.trashed for e in source if e.trashed]
+        if not items:
+            return
+        box = QMessageBox(QMessageBox.Icon.Warning, "Delete for good?", "", parent=self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"Delete {'“' + items[0].name + '”' if len(items) == 1 else 'these ' + core.count_text(len(items))} for "
+                    "good?")
+        box.setInformativeText("This can't be undone.")
+        yes = box.addButton("Delete for good", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole))
+        box.exec()
+        if box.clickedButton() is not yes:
+            return
+
+        def work(job):
+            for item in items:
+                if job.cancelled:
+                    return
+                job._tick(0, item.name)
+                try:
+                    ops.delete_for_good(item)
+                except OSError as e:
+                    job.errors.append(ops.explain(e, item.name))
+            gone = {item.file for item in items if not os.path.lexists(item.file)}
+            if gone:                            # those steps can no longer be undone
+                self.steps = [s for s in self.steps if not any(x[0] == "restore" and x[1].file in gone for x in s)]
+        self.run_job("Deleting", work, lambda job: f"Deleted {core.count_text(len(items))} for good", False)
+
+    def empty_trash(self):
+        if self.pane().path != core.TRASH:
+            self.go(core.TRASH)
+            return self.toast.say("Look these over, then press Empty Trash.")
+        self.delete_for_good(True)
+
+    def undo(self):
+        if not self.steps:
+            return self.toast.say("There is nothing to undo.")
+        if self.runner.job:
+            return self.toast.say("Wait until the files have finished, then try again.")
+        steps = self.steps.pop()
+        self.run_job("Undoing", lambda job: job.run_undo(steps), lambda job: "Undone", undoing=True)
+
+    def properties(self):
+        chosen = self.pane().selected()
+        if not chosen and self.pane().real():
+            chosen = [self.entry_here()]
+        if chosen:
+            Properties(self, chosen).exec()
+
+    # ---------------------------------------------------------------- updates, guide and About
+    def look_for_update(self, tell=None):
+        """tell(words) is given when the person asked; otherwise this is the quiet daily look."""
+        if not tell and not updates.due(updates.load()):
+            return
+
+        def found(new):
+            choices = updates.load()
+            choices["last"] = int(updates.time.time())
+            updates.save(choices)
+            if new and (tell or new != choices["skip"]):
+                self.update_version = new
+                self.update_words.setText(f"SMC Explorer {new} is available. You have {__version__}.")
+                self.update_bar.show()
+            if tell:
+                tell(f"Version {new} is available." if new else "No version has been released online yet."
+                     if new == "" else "You have the newest version.")
+
+        def failed(_):
+            if tell:
+                tell("Couldn't check just now. Are you online?")
+        background(updates.look, found, failed)
+
+    def skip_update(self):
+        choices = updates.load()
+        choices["skip"] = self.update_version
+        updates.save(choices)
+        self.update_bar.hide()
+
+    def toggle_updates(self):
+        choices = updates.load()
+        choices["check"] = not choices["check"]
+        updates.save(choices)
+
+    def open_guide(self):
+        """The guide installed with the app, or the online copy if it's missing."""
+        here = Path(__file__).resolve().parents[1]
+        for path in (Path("/usr/share/smcexplorer", GUIDE), here / "docs" / GUIDE):
+            if path.exists():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+                return
+        QDesktopServices.openUrl(QUrl(WEBSITE))
+
+    def about(self, check=False):
+        box = Dialog(self)
+        box.WIDTH = self.fontMetrics().averageCharWidth() * 68
+        box.setWindowTitle("About SMC Explorer")
+        pic = QLabel()
+        pic.setPixmap(icons.pixmap("tux", size=72, ratio=self.devicePixelRatioF()))
+        pic.setFixedSize(72, 72)
+        title = label("SMC Explorer")
+        title.setStyleSheet("font-size: 17pt; font-weight: 700;")
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        names.addStretch(1)
+        names.addWidget(title)
+        names.addWidget(label(f"Version {__version__}", "dim"))
+        names.addStretch(1)
+        out = QVBoxLayout(box)
+        out.setContentsMargins(26, 24, 26, 18)
+        out.setSpacing(14)
+        out.addLayout(row(pic, names, None, gap=16))
+        out.addWidget(label("A Linux file manager that feels at home if you know Windows File Explorer.\n"
+                            "Developed by Shawn M. Clarady.", wrap=True))
+        links = QLabel('<a href="guide">User guide (PDF)</a> &nbsp;·&nbsp; <a href="' + WEBSITE + '">Website</a> &nbsp;·&nbsp; <a href="mailto:tuxsync@outlook.com">'
+                       'tuxsync@outlook.com</a>')
+        links.linkActivated.connect(lambda link: self.open_guide() if link == "guide" else QDesktopServices.openUrl(QUrl(link)))
+        out.addWidget(links)
+        look = QPushButton("Check for updates")
+        look.setObjectName("go")
+        result = label()
+
+        def tell(words):
+            try:
+                result.setText(words)
+                look.setEnabled(True)
+            except RuntimeError:
+                pass                            # About was closed meanwhile
+
+        def ask():
+            look.setEnabled(False)
+            result.setText("Checking…")
+            self.look_for_update(tell)
+        look.clicked.connect(ask)
+        out.addLayout(row(look, result, None, gap=12))
+        out.addWidget(label("Free software under the GNU GPL, version 3 or later. It comes with no warranty.\nFolder icons are "
+                            "adapted from the Papirus icon theme by the Papirus Development Team, GPL 3.", "dim", True))
+        done = QPushButton("Close")
+        done.clicked.connect(box.accept)
+        out.addLayout(row(None, done))
+        if check:
+            ask()
+        box.exec()
+
+
+system_dark = False
+
+
+class App(QApplication):
+    """Watches the mouse at window edges, because the window draws its own frame."""
+
+    def notify(self, who, event):
+        try:
+            if event.type() in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress) and isinstance(who, QWidget):
+                window = who.window()
+                if isinstance(window, Window) and window.edge_event(event):
+                    return True
+        except RuntimeError:
+            pass
+        return super().notify(who, event)
+
+
+def app_icon():
+    here = Path(__file__).resolve().parent / "smcexplorer.svg"
+    return QIcon.fromTheme("smcexplorer", QIcon(str(here)))
+
+
+def oops(kind, error, trace):
+    """An unexpected fault is written down and mentioned, instead of closing the app in the middle of something."""
+    text = "".join(traceback.format_exception(kind, error, trace))
+    sys.stderr.write(text)
+    try:
+        core.config_dir().mkdir(parents=True, exist_ok=True)
+        log = core.config_dir() / "errors.log"
+        old = log.read_text()[-50_000:] if log.exists() else ""
+        log.write_text(f"{old}\n{core.date_text(updates.time.time())}, version {__version__}\n{text}")
+    except OSError:
+        pass
+    if windows:
+        windows[-1].toast.say("Something went wrong. The details are in ~/.config/smc-explorer/errors.log")
+
+
+def open_window(path=None, select=None):
+    w = Window(path, select)
+    windows.append(w)
+    w.show()
+    return w
+
+
+def main():
+    global system_dark
+    sys.excepthook = oops
+    app = App(sys.argv)
+    system_dark = app.palette().window().color().lightness() < 128
+    app.setApplicationName("SMC Explorer")
+    app.setDesktopFileName("smcexplorer")
+    app.setStyle("Fusion")
+    path = select = None
+    if len(sys.argv) > 1:
+        text = sys.argv[1]
+        path = QUrl(text).toLocalFile() if text.startswith("file:") else os.path.abspath(os.path.expanduser(text))
+        if os.path.lexists(path) and not os.path.isdir(path):
+            path, select = os.path.dirname(path), path
+        elif not os.path.isdir(path):
+            path = None
+    open_window(path, select)
+    sys.exit(app.exec())

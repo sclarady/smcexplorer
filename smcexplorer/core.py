@@ -1,0 +1,466 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Reading folders, drives and settings. Changes nothing except the app's own settings and folder colors."""
+import configparser
+import errno
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+PC, NET, TRASH = "pc:", "net:", "trash:"
+SPECIAL = {PC: "This PC", NET: "Network", TRASH: "Trash"}
+# Kept on the folder itself, so they survive renames and moves. The second word is where the settings keep them otherwise.
+COLOR, ICON = ("user.smcexplorer.color", "colors"), ("user.smcexplorer.icon", "icons")
+HOME = os.path.expanduser("~")
+
+
+def config_dir():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "smc-explorer"
+
+
+def icons_dir():
+    """Copies of the pictures chosen as folder icons, so an icon still works if the original is moved or deleted."""
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "smc-explorer" / "icons"
+
+
+# ---------------------------------------------------------------- settings
+
+DEFAULTS = {"view": "details", "sort": "name", "descending": False, "hidden": False, "extensions": True,
+            "letters": False, "preview": True, "theme": "light", "frame": False, "pins": [], "colors": {}, "icons": {},
+            "geometry": "", "columns": []}
+
+
+class Settings(dict):
+    def __init__(self):
+        super().__init__({k: (v.copy() if isinstance(v, (list, dict)) else v) for k, v in DEFAULTS.items()})
+        try:
+            stored = json.loads((config_dir() / "settings.json").read_text())
+            self.update({k: stored[k] for k in DEFAULTS if type(stored.get(k)) is type(DEFAULTS[k])})
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def save(self):
+        try:
+            config_dir().mkdir(parents=True, exist_ok=True)
+            new = config_dir() / "settings.json.new"
+            new.write_text(json.dumps(self, indent=1))
+            os.replace(new, config_dir() / "settings.json")
+        except OSError:
+            pass
+
+    def set(self, **values):
+        self.update(values)
+        self.save()
+
+
+# ---------------------------------------------------------------- the person's own folders
+
+def user_dirs():
+    """{"Documents": "/home/me/Documents", …} using the system's list, whatever language it is in."""
+    found = {}
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    try:
+        text = Path(base, "user-dirs.dirs").read_text()
+    except OSError:
+        text = ""
+    for key, value in re.findall(r'^XDG_(\w+)_DIR="(.*)"', text, re.M):
+        found[key] = value.replace("$HOME", HOME).rstrip("/")
+    out = {}
+    for key, name in (("DESKTOP", "Desktop"), ("DOCUMENTS", "Documents"), ("DOWNLOAD", "Downloads"),
+                      ("PICTURES", "Pictures"), ("MUSIC", "Music"), ("VIDEOS", "Videos")):
+        path = found.get(key) or os.path.join(HOME, name)
+        if path != HOME and os.path.isdir(path):
+            out[name] = path
+    return out
+
+
+LOOKS = {"Desktop": ("teal", "desk"), "Documents": ("blue", "doc"), "Downloads": ("green", "down"),
+         "Pictures": ("cyan", "pic"), "Music": ("orange", "music"), "Videos": ("violet", "video")}
+
+
+# ---------------------------------------------------------------- one item in a folder
+
+@dataclass(slots=True)
+class Entry:
+    name: str
+    path: str
+    folder: bool
+    size: int
+    mtime: float
+    hidden: bool
+    link: bool = False
+    broken: bool = False
+    color: str = ""
+    icon: str = ""              # "symbol:star", or the name of a picture in icons_dir()
+    trashed: object = None
+
+    @property
+    def ending(self):
+        return "" if self.folder else os.path.splitext(self.name)[1].lower().lstrip(".")
+
+
+def read_tag(path, tag, settings):
+    try:
+        return os.getxattr(path, tag[0]).decode()
+    except (OSError, UnicodeDecodeError):
+        found = settings[tag[1]].get(path, "")
+        return found if isinstance(found, str) else ""
+
+
+def write_tag(path, tag, value, settings):
+    kept = settings[tag[1]]
+    try:
+        if value:
+            os.setxattr(path, tag[0], value.encode())
+        else:
+            try:
+                os.removexattr(path, tag[0])
+            except OSError as e:
+                if e.errno != errno.ENODATA:
+                    raise
+        kept.pop(path, None)
+    except OSError:                         # USB sticks and system folders: remember it in the settings
+        if value:
+            kept[path] = value
+        else:
+            kept.pop(path, None)
+    settings.save()
+
+
+def make_entry(path, name, settings):
+    st = os.lstat(path)
+    link, broken = stat.S_ISLNK(st.st_mode), False
+    if link:
+        try:
+            st = os.stat(path)
+        except OSError:
+            broken = True
+    folder = stat.S_ISDIR(st.st_mode)
+    return Entry(name, path, folder, 0 if folder else st.st_size, st.st_mtime,
+                 name.startswith(".") or name.endswith("~"), link, broken,
+                 read_tag(path, COLOR, settings) if folder else "", read_tag(path, ICON, settings) if folder else "")
+
+
+def list_folder(path, settings):
+    found = []
+    for name in os.listdir(path):
+        try:
+            found.append(make_entry(os.path.join(path, name), name, settings))
+        except OSError:
+            pass                            # vanished while we looked
+    return found
+
+
+def list_trash_entries(settings):
+    from . import ops
+    found = []
+    for item in ops.list_trash([d.mount for d in drives() if d.mount and d.mount != "/"]):
+        try:
+            e = make_entry(item.file, item.name, settings)
+        except OSError:
+            continue
+        e.trashed, e.mtime, e.hidden = item, item.deleted, False
+        found.append(e)
+    return found
+
+
+def search(root, words, settings, hidden, stop, limit=5000):
+    """Yields entries below root whose names hold every word."""
+    words = words.lower().split()
+    count = 0
+    for folder, folders, files in os.walk(root):
+        if stop():
+            return
+        folders[:] = sorted(f for f in folders if (hidden or not f.startswith("."))
+                            and os.path.join(folder, f) not in ("/proc", "/sys", "/dev", "/run"))
+        for name in folders + files:
+            low = name.lower()
+            if (hidden or not name.startswith(".")) and all(w in low for w in words):
+                try:
+                    yield make_entry(os.path.join(folder, name), name, settings)
+                except OSError:
+                    continue
+                count += 1
+                if count >= limit:
+                    return
+
+
+def natural(text):
+    """So "photo 2" sorts before "photo 10"."""
+    return [(0, int(p), "") if p.isdecimal() else (1, 0, p) for p in re.split(r"(\d+)", text.casefold()) if p]
+
+
+def size_text(size):
+    if size < 1000:
+        return f"{size} byte" + ("" if size == 1 else "s")
+    for unit in ("KB", "MB", "GB", "TB"):
+        size /= 1000
+        if size < 999.5 or unit == "TB":
+            return f"{size:.0f} {unit}" if unit == "KB" or size >= 100 else f"{size:.1f} {unit}"
+
+
+def date_text(when):
+    if not when:
+        return ""
+    t = time.localtime(when)
+    return f"{t.tm_mon}/{t.tm_mday}/{t.tm_year} {(t.tm_hour % 12) or 12}:{t.tm_min:02} {'AM' if t.tm_hour < 12 else 'PM'}"
+
+
+def count_text(n, word="item"):
+    return f"{n:,} {word}" + ("" if n == 1 else "s")
+
+
+# ---------------------------------------------------------------- kinds of file
+
+KINDS = {  # kind: (words, color, symbol, endings)
+    "text": ("Text document", "#6d7f92", "lines", "txt log md rst nfo ini conf cfg srt"),
+    "pdf": ("PDF document", "#d64545", "doc", "pdf"),
+    "picture": ("Picture", "#0f9d8a", "pic", "jpg jpeg png gif bmp webp svg tif tiff heic avif ico xcf psd raw cr2 nef"),
+    "music": ("Music file", "#e0662f", "music", "mp3 flac ogg opus wav m4a aac wma mid midi"),
+    "video": ("Video", "#7e57c2", "video", "mp4 mkv avi mov webm wmv m4v mpg mpeg flv ts"),
+    "sheet": ("Spreadsheet", "#3b9147", "grid", "xlsx xls ods csv tsv xlsm"),
+    "word": ("Document", "#3f7fd0", "lines", "docx doc odt rtf pages"),
+    "slides": ("Presentation", "#d2722c", "pic", "pptx ppt odp"),
+    "book": ("E-book", "#8a5a3c", "doc", "epub mobi azw3"),
+    "archive": ("Compressed file", "#b98a1d", "zip", "zip tar gz xz bz2 zst 7z rar tgz iso"),
+    "installer": ("Linux installer", "#c2457a", "down", "deb rpm appimage flatpakref run snap"),
+    "windows": ("Windows program", "#2f79c9", "grid", "exe msi bat cmd dll"),
+    "model": ("3D model", "#c0562b", "zip", "stl 3mf obj step stp gcode scad"),
+    "disk": ("Virtual disk", "#5b6470", "grid", "qcow2 vdi vmdk vhd vhdx img ova"),
+    "code": ("Code", "#3a6ea5", "code", "py js ts html htm css json xml yaml yml c cpp h hpp rs go java sh php rb "
+                                        "sql toml desktop kt cs lua pl"),
+    "font": ("Font", "#555b66", "lines", "ttf otf woff woff2"),
+}
+KIND_OF = {ending: kind for kind, row in KINDS.items() for ending in row[3].split()}
+
+
+def kind(entry):
+    return KIND_OF.get(entry.ending, "file")
+
+
+def type_text(entry):
+    if entry.broken:
+        return "Broken link"
+    if entry.folder:
+        text = "File folder"
+    elif entry.ending in KIND_OF:
+        text = KINDS[KIND_OF[entry.ending]][0]
+    else:
+        text = f"{entry.ending.upper()} file" if entry.ending and len(entry.ending) <= 8 else "File"
+    return text + (" (link)" if entry.link else "")
+
+
+# ---------------------------------------------------------------- drives
+
+@dataclass
+class Drive:
+    name: str
+    mount: str = ""             # empty when it isn't open yet
+    device: str = ""
+    letter: str = ""
+    removable: bool = False
+    size: int = 0
+    network: bool = False
+    windows: bool = False
+
+    def title(self, letters=False):
+        return f"{self.name} ({self.letter}:)" if letters and self.letter else self.name
+
+    def space(self):
+        """(used, free, total), or None."""
+        try:
+            total, used, free = shutil.disk_usage(self.mount)
+            return used, free, total
+        except OSError:
+            return None
+
+
+REAL = {"ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "ntfs", "ntfs3", "fuseblk", "vfat", "exfat", "iso9660", "udf",
+        "jfs", "zfs_member", "hfsplus", "bcachefs"}
+NETWORK = {"cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "fuse.rclone", "fuse.gvfsd-fuse", "davfs", "fuse.davfs2"}
+HIDDEN_PARTS = {"c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "de94bba4-06d1-4d40-a16a-bfd50179d6ac",
+                "e3c9e316-0b5c-4db8-817d-f92df00215ae", "21686148-6449-6e6f-744e-656564454649"}
+
+
+def mounts():
+    """[(mount point, type, source)] from the kernel."""
+    out = []
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return out
+    decode = lambda s: re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), s)
+    for line in lines:
+        left, _, right = line.partition(" - ")
+        fields, more = left.split(" "), right.split(" ")
+        if len(fields) > 4 and len(more) > 1:
+            out.append((decode(fields[4]), more[0], decode(more[1])))
+    return out
+
+
+def fingerprint():
+    """Changes whenever a drive is plugged in, opened or removed."""
+    try:
+        return Path("/proc/partitions").read_text(), tuple(mounts())
+    except OSError:
+        return ()
+
+
+def _lsblk():
+    try:
+        done = subprocess.run(["lsblk", "-J", "-b", "-o", "PATH,LABEL,PARTLABEL,FSTYPE,SIZE,MOUNTPOINTS,RM,HOTPLUG,"
+                               "TYPE,PARTTYPE"], capture_output=True, text=True, timeout=10)
+        return json.loads(done.stdout).get("blockdevices", [])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def drives(blocks=None):
+    """Linux first, then the other drives, then network folders that are already connected."""
+    found = [Drive("Linux System", "/")]
+    seen = set()
+
+    def walk(rows, removable=False):
+        for row in rows:
+            out = removable or bool(row.get("rm")) or bool(row.get("hotplug"))
+            points = [m for m in row.get("mountpoints") or [] if m]
+            if (row.get("fstype") in REAL and row.get("type") not in ("loop",) and row.get("path") not in seen
+                    and (row.get("parttype") or "").lower() not in HIDDEN_PARTS and "/" not in points
+                    and not any(m.startswith(("/boot", "/snap", "/var", "/usr", "/efi", "[")) for m in points)):
+                seen.add(row["path"])
+                size = int(row.get("size") or 0)
+                label = (row.get("label") or "").strip()
+                ntfs = row["fstype"] in ("ntfs", "ntfs3", "fuseblk")
+                point = points[0] if points else ""
+                windows = ntfs and (os.path.isdir(point + "/Windows/System32") if point else size > 40e9 and not out)
+                if point == "/home":
+                    label = label or "Home Drive"
+                if label.lower() in ("", "new volume", "local disk", "os"):
+                    label = "Windows" if windows else f"{'USB Drive' if out else 'Drive'} ({size_text(size)})"
+                found.append(Drive(label, point, row["path"], "", out, size, windows=windows))
+            walk(row.get("children") or [], out)
+
+    walk(_lsblk() if blocks is None else blocks)
+    for point, kind_, source in mounts() if blocks is None else []:
+        if kind_ in NETWORK and kind_ != "fuse.gvfsd-fuse" and not point.startswith(("/snap", "/var")):
+            found.append(Drive(os.path.basename(point) or source, point, "", network=True))
+    names = {}
+    letters = iter("CDEFGHIJKLMNOPQRSTUVWXYZ")
+    for d in found:
+        names[d.name] = names.get(d.name, 0) + 1
+        if names[d.name] > 1:
+            d.name = f"{d.name} {names[d.name]}"
+        d.letter = next(letters, "")
+    return found
+
+
+def open_drive(device):
+    """Mount a drive the way the desktop does. Returns where it is."""
+    done = subprocess.run(["udisksctl", "mount", "-b", device], capture_output=True, text=True, timeout=120)
+    text = done.stdout + done.stderr
+    where = re.search(r" at (/.+?)\.?\s*$", done.stdout.strip())
+    if done.returncode == 0 and where:
+        return where[1]
+    where = re.search(r"already mounted at [`'“]?(/[^'`\n]+?)['`”.]", text)
+    if where:
+        return where[1]
+    if "NotAuthorized" in text or "Not authorized" in text:
+        raise OSError("The drive wasn't opened, because the password wasn't given.")
+    raise OSError("The drive couldn't be opened.\n\n" + text.strip()[:400])
+
+
+def eject(device):
+    done = subprocess.run(["udisksctl", "unmount", "-b", device], capture_output=True, text=True, timeout=300)
+    if done.returncode:
+        text = done.stdout + done.stderr
+        if "busy" in text.lower():
+            raise OSError("The drive is still in use. Close anything that has its files open, then try again.")
+        raise OSError("The drive couldn't be removed safely.\n\n" + text.strip()[:400])
+    disk = subprocess.run(["lsblk", "-no", "PKNAME", device], capture_output=True, text=True).stdout.split()
+    if disk:                                # turn the stick off too; harmless if it can't be
+        subprocess.run(["udisksctl", "power-off", "-b", "/dev/" + disk[0]], capture_output=True, timeout=60)
+
+
+# ---------------------------------------------------------------- places
+
+def place_name(path, known, letters=False):
+    if path in SPECIAL:
+        return SPECIAL[path]
+    if path == HOME:
+        return "Home"
+    for d in known:
+        if d.mount == path:
+            return d.title(letters)
+    return os.path.basename(path) or path
+
+
+def crumbs(path, known, letters=False):
+    """[(name, path)] from This PC down to path."""
+    if path in (NET, TRASH):
+        return [(SPECIAL[path], path)]
+    out = [(SPECIAL[PC], PC)]
+    if path == PC:
+        return out
+    roots = [HOME] + [d.mount for d in known if d.mount]
+    root = max((r for r in roots if path == r or path.startswith(r.rstrip("/") + "/")), key=len, default="/")
+    out.append((place_name(root, known, letters), root))
+    at = root
+    for part in path[len(root):].strip("/").split("/"):
+        if part:
+            at = os.path.join(at, part)
+            out.append((part, at))
+    return out
+
+
+def parent(path, known):
+    trail = crumbs(path, known)
+    return trail[-2][1] if len(trail) > 1 else None
+
+
+# ---------------------------------------------------------------- opening with other apps
+
+def _app_dirs():
+    data = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    home = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+    extra = ["/var/lib/flatpak/exports/share", os.path.join(home, "flatpak/exports/share"),
+             "/var/lib/snapd/desktop"]
+    return [os.path.join(d, "applications") for d in dict.fromkeys([home, *data.split(":"), *extra]) if d]
+
+
+def apps():
+    """{id: (name, file, types)} of every program that can open files."""
+    found = {}
+    for folder in _app_dirs():
+        for root, _, files in os.walk(folder):
+            for f in files:
+                if not f.endswith(".desktop"):
+                    continue
+                path = os.path.join(root, f)
+                key = os.path.relpath(path, folder).replace("/", "-")
+                if key in found:
+                    continue
+                ini = configparser.RawConfigParser(strict=False, interpolation=None)
+                ini.optionxform = str
+                try:
+                    ini.read(path, encoding="utf-8")
+                    e = ini["Desktop Entry"]
+                except (configparser.Error, KeyError, OSError, UnicodeDecodeError):
+                    continue
+                run = e.get("Exec", "")
+                shown = e.get("NoDisplay", "false") != "true" or e.get("MimeType")
+                if e.get("Type") == "Application" and e.get("Hidden") != "true" and shown and \
+                        re.search(r"%[fFuU]", run) and key != "smcexplorer.desktop":
+                    found[key] = (e.get("Name", key), path, set(filter(None, e.get("MimeType", "").split(";"))))
+    return found
+
+
+def run_with(desktop_file, paths):
+    subprocess.Popen(["gio", "launch", desktop_file, *paths], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
