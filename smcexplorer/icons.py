@@ -6,6 +6,7 @@ Development Team, GPL-3.0: https://github.com/PapirusDevelopmentTeam/papirus-ico
 """
 import hashlib
 import os
+import uuid
 from functools import lru_cache
 
 from PyQt6.QtCore import QBuffer, QByteArray, QRectF, Qt
@@ -125,13 +126,15 @@ TOOLS = {
     "image": "M3 4h14v12H3zM3 13.500l4-4 3.500 3.500 2-2 4.500 4M13 7.500h.01",
     "net": "M10 2.500a7.500 7.500 0 1 0 0 15a7.500 7.500 0 1 0 0-15M2.500 10h15M10 2.500c-4 4-4 11 0 15M10 2.500c4 4 4 11 0 15",
     "file": "M5 2.500h7l3.500 3.500v11.500H5zM12 2.500V6h3.500", "text": "M5 2.500h7l3.500 3.500v11.500H5zM12 2.500V6h3.500M7.500 10h5M7.500 13h5",
-    "min": "M5 10h10", "max": "M5 5h10v10H5z", "eject": "M10 4l6 7H4zM4 15h12",
+    "root": "M10 2.500l6.500 2.500v4.500c0 4-2.700 6.700-6.500 8-3.800-1.300-6.500-4-6.500-8V5zM10 6.500v4M10 13.300h.01",
+    "lock": "M4.500 9h11v8h-11zM7 9V6.500a3 3 0 0 1 6 0V9M10 12v2", "min": "M5 10h10", "max": "M5 5h10v10H5z", "eject": "M10 4l6 7H4zM4 15h12",
 }
 
 MENU = {  # the picture beside each line of a menu
     "Open": "open", "Open in new tab": "tab", "Open in this tab": "open", "Open in new window": "window", "New window": "window",
     "Open with": "apps", "Find another app…": "find", "Show in its folder": "open", "Extract here": "extract", "Extract to…": "extract",
-    "Cut": "cut", "Copy": "copy", "Copy path": "path", "Paste": "paste", "Paste into this folder": "paste", "Compress to ZIP": "zip",
+    "Cut": "cut", "Copy": "copy", "Copy path": "path", "Paste": "paste", "Paste into this folder": "paste", "Compress to ZIP": "zip", "Compress to ZIP with a password…": "lock", "Open as root": "root", "Open this folder as root": "root",
+    "Use as background": "image",
     "Rename": "rename", "Move to Trash": "delete", "Delete for good…": "delete", "Empty Trash…": "delete", "Restore": "restore",
     "Folder color": "color", "Back to normal": "undo", "Change icon…": "image", "Pin to sidebar": "pin", "Unpin from sidebar": "pin",
     "Properties": "info", "New": "new", "Folder": "new", "Text file": "text", "Document": "file", "Undo": "undo", "View": "view",
@@ -297,3 +300,29 @@ def app_themes():
     more = [os.path.join(os.path.dirname(folder), "icons") for folder in core._app_dirs()]
     QIcon.setThemeSearchPaths(paths + [p for p in more if p not in paths and os.path.isdir(p)])
     QIcon.setFallbackThemeName("hicolor")
+
+
+# ---------------------------------------------------------------- the background picture
+
+def keep_background(path):
+    """Keeps a copy of a picture, so it still works if the original is moved. Returns the copy's name."""
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid() and max(size.width(), size.height()) > 3840:
+        reader.setScaledSize(size.scaled(3840, 3840, Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("That file isn't a picture that can be used here.")
+    name = f"background-{uuid.uuid4().hex[:12]}." + ("png" if image.hasAlphaChannel() else "jpg")
+    folder = core.icons_dir().parent
+    folder.mkdir(parents=True, exist_ok=True)
+    if not image.save(str(folder / name), quality=-1 if image.hasAlphaChannel() else 92):
+        raise ValueError("The picture couldn't be kept. Is the drive full?")
+    return name
+
+
+def tidy_backgrounds(keep):
+    for old in core.icons_dir().parent.glob("background-*"):
+        if old.name != keep:
+            old.unlink(missing_ok=True)

@@ -28,7 +28,16 @@ def palette(c):
     return p
 
 
-def sheet(c):
+def sheet(c, picture=False):
+    return _sheet(c) + (PICTURE % c if picture else "")
+
+
+PICTURE = """
+#files QTreeView, #files QListView, #files QScrollArea, #files #page { background: transparent; }
+"""
+
+
+def _sheet(c):
     return """
 QWidget { font-size: 10pt; }
 #window { background: %(bar)s; border: 1px solid %(line)s; }
@@ -92,6 +101,7 @@ QMenu::indicator { left: 9px; width: 14px; height: 14px; } QMenu::indicator:chec
 QMenu::icon { left: 7px; }
 QProgressBar { border: 0; border-radius: 4px; background: %(hov)s; max-height: 8px; }
 QProgressBar::chunk { background: #0b62b8; border-radius: 4px; }
+#root { background: #b3261e; } #root QLabel { color: white; font-weight: 600; }
 #progress, #update { background: %(bar)s; border-top: 1px solid %(line)s; }
 #toast { background: #26282c; border: 1px solid #4a4e56; border-radius: 10px; } #toast QLabel { color: white; }
 #toast QToolButton:hover { background: #3a3d43; }
@@ -101,6 +111,10 @@ QComboBox::down-arrow { image: url(%(down)s); width: 13px; height: 13px; }
 QComboBox:focus { border: 1px solid %(acc)s; }
 QComboBox QAbstractItemView { background: %(bar)s; color: %(ink)s; border: 1px solid %(line)s; selection-background-color: %(sel)s;
   selection-color: %(ink)s; }
+QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: %(line)s; }
+QSlider::sub-page:horizontal { background: #0b62b8; border-radius: 2px; }
+QSlider::handle:horizontal { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: #0b62b8; }
+QSlider::handle:horizontal:focus { border: 2px solid %(ink)s; width: 12px; height: 12px; }
 QCheckBox { spacing: 9px; padding: 2px 0; }
 QToolTip { background: %(bar)s; color: %(ink)s; border: 1px solid %(line)s; padding: 4px; }
 QScrollBar:vertical { background: transparent; width: 12px; margin: 0; }

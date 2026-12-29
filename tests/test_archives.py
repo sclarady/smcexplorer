@@ -196,6 +196,43 @@ class Archives(Base):
             self.assertTrue(os.access(out / "dir", os.W_OK))
             ops.rename(str(out / "dir"), "moved")
 
+    @have("7z")
+    def test_locked(self):
+        (self.a / "dir/broken").unlink()
+        (self.a / "[a] @x*?.txt").write_text("odd")
+        before = tree(self.a)
+        names = [str(self.a / n) for n in sorted(os.listdir(self.a))]
+        for older in (False, True):
+            job = ops.Job()
+            path = archives.compress_locked(job, names, str(self.a), "Locked.zip", 'pa ss"\\1', older)
+            self.assertEqual((job.errors, job.done), ([], job.total))
+            self.no_parts()
+            with zipfile.ZipFile(path) as z:
+                self.assertTrue(all(i.flag_bits & 1 for i in z.infolist() if i.file_size))
+                self.assertEqual(99 in {i.compress_type for i in z.infolist()}, not older)        # 99 is AES
+            self.refused(path, "", archives.NeedPassword)
+            self.refused(path, "", archives.NeedPassword, password="wrong")
+            made, job = self.extract(path, 'pa ss"\\1')
+            self.assertEqual((tree(made), job.errors), (before, []))
+            os.unlink(path)
+
+    @have("7z")
+    def test_locked_refusals(self):
+        before = tree(self.a)
+        (self.home / "b2").mkdir()
+        (self.home / "b2/one.txt").write_text("x")
+        one = str(self.a / "one.txt")
+        for sources, password in (([one], ""), ([one], "\u00e9"), ([one], "a\nb"), ([one], "x" * 100), ([str(self.a / "gone")], "a"),
+                                  ([one, str(self.home / "b2/one.txt")], "a")):
+            with self.assertRaises(ops.Problem):
+                archives.compress_locked(ops.Job(), sources, str(self.a), "L.zip", password)
+        job = ops.Job()
+        job.cancelled = True
+        with self.assertRaises(ops.Cancelled):
+            archives.compress_locked(job, [one], str(self.a), "L.zip", "a")
+        self.assertEqual(tree(self.a), before)
+        self.no_parts()
+
     def test_missing_helper(self):
         (self.home / "x.7z").write_bytes(b"7z")
         with mock.patch.dict(os.environ, PATH="/nowhere"):

@@ -52,6 +52,16 @@ look("properties", w.properties)
 look("options", lambda: parts.Options(w).exec())
 look("connect", lambda: parts.Connect(w, "smb://x/y", "me", "This computer wants a user name and password.").exec())
 look("open-with", lambda: parts.OpenWith(w, [str(Path(home, "A file with a really long name that goes on.txt"))], []).exec())
+look("lock", lambda: parts.Lock(w, "A file with a really long name that goes on and on.zip").exec())
+
+
+def bad_password():
+    box = parts.Lock(w, "Files.zip")
+    QTimer.singleShot(200, lambda: box.one.setText("\u00e9"))
+    box.exec()
+
+
+look("lock-bad", bad_password)
 new = updates.Found("9.9.9")
 look("update-page", lambda: parts.Update(w, new).exec())
 

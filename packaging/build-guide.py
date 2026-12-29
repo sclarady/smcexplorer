@@ -105,16 +105,23 @@ p("Deleting", h2)
 p("Delete moves things to the <b>Trash</b>, the same one your other apps use. Open Trash in the sidebar to <b>Restore</b> "
   "something. Only <b>Empty Trash</b> and <b>Delete for good</b>, on the Trash page, remove files permanently. They ask first, and "
   "they can't be undone.")
+p("Open as root", h2)
+p("System files belong to root, the administrator. Right-click a folder and choose <b>Open as root</b>, and type your password. A new window "
+  "opens with a red bar, and it can change anything on the computer, so close it when you have finished.")
+p("<b>Open as root</b> on a file lets you edit it in your usual app. Each time you save, the real file is changed. Press <b>Done</b> in the bar at "
+  "the bottom when you have finished.")
 story.append(PageBreak())
 
 p("ZIP files and other archives", h1)
 p("Make a ZIP", h2)
 p("Select files or folders, right-click and choose <b>Compress to ZIP</b>. The ZIP appears next to them, ready for you to type a name. "
   "The originals aren't changed. The ZIP opens on Windows and Mac too.")
+p("<b>Compress to ZIP with a password</b> locks it. Windows needs a free program such as 7-Zip to open it, unless you tick the box for the "
+  "older, weaker lock. The names of the files can still be seen. If you forget the password, the files in the ZIP can't be recovered.")
 p("Extract", h2)
 p("Click an archive and press <b>Extract</b> at the top, or right-click it and choose <b>Extract here</b> or <b>Extract to</b>. If it "
   "holds several things, they go in a new folder with the archive's name. If it needs a password, you'll be asked for it.")
-picture("extract.png", 6.6, "The Extract button appears when you select an archive.")
+picture("extract.png", 5.4, "The Extract button appears when you select an archive.")
 points("Works with ZIP, 7z, RAR, ISO, CAB, and Linux archives such as tar.gz, tar.xz and tar.zst.",
        "Nothing is overwritten, and Ctrl+Z puts what was extracted in the Trash.",
        "If an archive is damaged, you'll be told and nothing is extracted.",
@@ -163,9 +170,10 @@ p("Views and themes", h2)
 p("The <b>View</b> menu has eight ways to show files. It also turns hidden files, file name extensions and drive letters on or "
   "off. The light and dark themes are in <b>Options</b>.")
 picture("dark-icons.png", 5.9, "Large icons in the dark theme.")
+p("Background picture", h2)
+p("Choose <b>Options</b> in the <b>…</b> menu, then <b>Choose</b> under Background picture. The <b>Opacity</b> slider sets how strongly it shows "
+  "behind your files. You can also right-click a picture and choose <b>Use as background</b>.")
 p("If the window won't resize or move the way you're used to, tick <b>Standard window title bar</b> in <b>Options</b>.")
-p("Not in this version", h2)
-points("Opening folders that need administrator rights.", "Making ZIP files with a password.")
 story.append(PageBreak())
 
 p("Keyboard shortcuts", h1)

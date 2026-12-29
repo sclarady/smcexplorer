@@ -21,10 +21,18 @@ SPECIAL = {PC: "This PC", NET: "Network", TRASH: "Trash"}
 # Kept on the folder itself, so they survive renames and moves. The second word is where the settings keep them otherwise.
 COLOR, ICON = ("user.smcexplorer.color", "colors"), ("user.smcexplorer.icon", "icons")
 HOME = os.path.expanduser("~")
+STARTING = {}           # how to start other programs; filled in when this window runs as root, so they don't
 
 
 def config_dir():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "smc-explorer"
+
+
+def picture_path(settings):
+    """The background picture, or "" if there isn't one."""
+    name = settings["picture"]
+    path = icons_dir().parent / os.path.basename(name) if name else None
+    return str(path) if path and path.is_file() else ""
 
 
 def icons_dir():
@@ -37,7 +45,7 @@ def icons_dir():
 DEFAULTS = {"view": "details", "sort": "name", "descending": False, "hidden": False, "extensions": True,
             "letters": False, "preview": True, "theme": "light", "frame": False, "pins": [], "colors": {}, "icons": {},
             "geometry": "", "columns": [],
-            "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": [], "opened_with": {}}
+            "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": [], "opened_with": {}, "picture": "", "picture_strength": 25}
 
 
 class Settings(dict):
@@ -555,11 +563,11 @@ def open_in(app, paths):
         run_with(app.file, paths)
     else:
         subprocess.Popen(command_line(app, paths), start_new_session=True, cwd=os.path.dirname(paths[0]) if paths else HOME,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **STARTING)
 
 
 def run_with(desktop_file, paths):
     subprocess.Popen(["gio", "launch", desktop_file, *paths], start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **STARTING)
 
 

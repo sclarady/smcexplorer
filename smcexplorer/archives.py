@@ -9,6 +9,7 @@ import errno
 import gzip
 import lzma
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -223,7 +224,7 @@ def _single(job, path, temp, name, opener):
             raise
 
 
-def _run(job, command, typed=""):
+def _run(job, command, typed="", watch=None):
     """Run a helper program. Returns (worked, what it said). The password goes in where other programs can't see it."""
     try:
         with tempfile.TemporaryFile() as said:
@@ -240,6 +241,9 @@ def _run(job, command, typed=""):
             try:
                 while p.poll() is None:
                     job._check()
+                    if watch:
+                        size = os.fstat(said.fileno()).st_size
+                        watch(os.pread(said.fileno(), 400, max(0, size - 400)))
                     time.sleep(.05)
             finally:
                 if p.poll() is None:
@@ -249,7 +253,7 @@ def _run(job, command, typed=""):
             return p.returncode == 0, said.read(200_000).decode("utf-8", "replace")
     except FileNotFoundError:
         package = {"7z": "7zip", "bsdtar": "libarchive-tools"}[command[0]]
-        raise Problem(f"Opening this type of archive needs the “{package}” package, which isn't installed.") from None
+        raise Problem(f"This needs the “{package}” package, which isn't installed.") from None
 
 
 def _outside(job, path, temp, worked, said, password):
@@ -333,6 +337,66 @@ def compress(job, sources, dest, name):
         if not count:
             raise Problem(job.errors.pop() if job.errors else "There was nothing to compress.")
         made = _put(temp, dest, name)
+    except BaseException:
+        ops._force_remove(temp)
+        raise
+    job.made.append(made)
+    job.undo.append(("trash", made))
+    return made
+
+
+def password_trouble(password):
+    """Why a password can't be used for a ZIP, or ""."""
+    if not all(" " <= c <= "~" for c in password):
+        return "Use only plain letters, numbers and symbols. ZIP files can't use others, such as é or emoji."
+    return "Use 99 characters or fewer." if len(password) > 99 else ""
+
+
+def compress_locked(job, sources, dest, name, password, older=False):
+    """Like compress, but nothing inside can be opened without the password. The names can still be seen.
+
+    older: a much weaker lock, the only one that Windows can open without another program."""
+    ops.check_name(name)
+    if not password or password_trouble(password):
+        raise Problem(password_trouble(password) or "Type a password.")
+    sources = [s for s in dict.fromkeys(map(os.path.abspath, sources)) if os.path.lexists(s)]
+    if not sources:
+        raise Problem("There was nothing to compress.")
+    if len({os.path.basename(s) for s in sources}) < len(sources):
+        raise Problem("Two of those have the same name. Put them in separate ZIP files, or rename one.")
+    temp = os.path.join(dest, PART + uuid.uuid4().hex)
+    done = [0]
+    try:
+        os.mkdir(temp, 0o700)
+        for s in sources:
+            job.total += job._measure(s)
+
+        def watch(tail):
+            found = re.findall(rb"(\d+)%", tail)
+            now = min(100, int(found[-1])) * job.total // 100 if found else 0
+            if now > done[0]:
+                job._tick(now - done[0], name)
+                done[0] = now
+        file = os.path.join(temp, "new.zip")
+        worked, said = _run(job, ["7z", "a", "-tzip", "-p", "-mem=" + ("ZipCrypto" if older else "AES256"), "-spd", "-snl", "-bsp1",
+                                  file, "--", *sources], f"{password}\n{password}", watch)
+        if not worked:
+            low = said.lower()
+            if "no space left" in low or "disk full" in low:
+                raise Problem("The drive is full, so the ZIP wasn't made.")
+            missed = re.findall(r"^(/.+) : errno=\d+ : (.+)$", said, re.M)
+            if not missed or not os.path.exists(file):
+                raise Problem("The ZIP couldn't be made.")
+            job.errors += [f"“{os.path.basename(path)}” was left out: {why}." for path, why in dict.fromkeys(missed)]
+        job._tick(job.total - done[0], name)
+        with zipfile.ZipFile(file) as z:                    # never say it's locked without looking
+            inside = z.infolist()
+            if not inside:
+                raise Problem(job.errors.pop() if job.errors else "There was nothing to compress.")
+            if any(not i.flag_bits & 1 and i.file_size for i in inside):
+                raise Problem("The password couldn't be added, so the ZIP wasn't made.")
+        made = _put(file, dest, name)
+        os.rmdir(temp)
     except BaseException:
         ops._force_remove(temp)
         raise

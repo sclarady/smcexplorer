@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>SMC Explorer</vendor>
+  <vendor_url>https://sclarady.github.io/smcexplorer/</vendor_url>
+  <icon_name>smcexplorer</icon_name>
+  <action id="io.github.sclarady.smcexplorer.as-root">
+    <description>Open files and folders as root</description>
+    <message>SMC Explorer needs your password to open this as root (the administrator).</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/smcexplorer/as-root</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

@@ -9,9 +9,9 @@ from PyQt6.QtCore import QEvent, QObject, QSize, QStringListModel, Qt, QTimer, p
 from PyQt6.QtGui import QImageReader, QPainter, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea,
-                             QSizePolicy, QStackedLayout, QToolButton, QVBoxLayout, QWidget)
+                             QSizePolicy, QSlider, QStackedLayout, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, core, icons, network, ops, updates
+from . import __version__, archives, core, icons, network, ops, root, updates
 from .files import background, drop_moves, paths_in
 
 PATH = Qt.ItemDataRole.UserRole + 2
@@ -249,7 +249,8 @@ class Side(QListWidget):
         for d in app.drives:
             if not d.network:
                 add(d.title(s["letters"]), d.mount, drive_look(d), d, True)
-        add("Network", core.NET, ("net",))
+        if not root.active:
+            add("Network", core.NET, ("net",))
         for d in app.drives:
             if d.network:
                 add(d.name, d.mount, ("folder", "violet"), d, True)
@@ -497,6 +498,62 @@ class Network(Cards):
             if self.app.pane().path == core.NET or self.isVisible():
                 self.rebuild()
         background(network.find_computers, done, lambda _: done([]))
+
+
+class Lock(Dialog):
+    """Asks for the password of a new ZIP."""
+    WIDTH = 450
+
+    def __init__(self, app, name):
+        super().__init__(app)
+        self.setWindowTitle("ZIP with a password")
+        out = QVBoxLayout(self)
+        out.setContentsMargins(24, 20, 24, 18)
+        out.setSpacing(10)
+        out.addWidget(label(f"Make “{breakable(name)}”", "strong", True))
+        form = QGridLayout()
+        form.setVerticalSpacing(8)
+        self.one, self.two = QLineEdit(), QLineEdit()
+        for n, (words, box) in enumerate((("Password", self.one), ("Type it again", self.two))):
+            tag = label(words)
+            tag.setBuddy(box)
+            box.setAccessibleName(words)
+            box.setEchoMode(QLineEdit.EchoMode.Password)
+            box.textChanged.connect(self.check)
+            form.addWidget(tag, n, 0)
+            form.addWidget(box, n, 1)
+        self.show_ = QCheckBox("Show the password")
+        self.show_.toggled.connect(self.reveal)
+        form.addWidget(self.show_, 2, 1)
+        out.addLayout(form)
+        self.words = label("", "", True)
+        out.addWidget(self.words)
+        self.older = QCheckBox("Let Windows open it without another program")
+        out.addWidget(self.older)
+        out.addWidget(label("That uses an older, weak lock that can be broken. Without it, Windows needs a free program such as 7-Zip.", "dim", True))
+        out.addWidget(label("If you forget the password, the files in the ZIP can't be recovered. The names of the files can still be seen, "
+                            "and your originals stay as they are.", "dim", True))
+        self.ok, cancel = QPushButton("Make ZIP"), QPushButton("Cancel")
+        self.ok.setObjectName("go")
+        self.ok.setDefault(True)
+        self.ok.clicked.connect(self.accept)
+        cancel.clicked.connect(self.reject)
+        out.addLayout(row(None, self.ok, cancel, gap=8))
+        self.check()
+
+    def reveal(self, on):
+        for box in (self.one, self.two):
+            box.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
+
+    def check(self):
+        one, two = self.one.text(), self.two.text()
+        why = archives.password_trouble(one) or ("Those two don't match." if two and not one.startswith(two) or len(two) > len(one) else "")
+        self.ok.setEnabled(bool(one) and one == two and not why)
+        if why != self.words.text() or not self.isVisible():
+            self.words.setText(why)
+            self.words.setVisible(bool(why))
+            if self.isVisible():
+                self.fit()
 
 
 class OpenWith(Dialog):
@@ -929,6 +986,26 @@ class Options(Dialog):
         tag.setBuddy(self.theme)
         out.addLayout(row(tag, self.theme, None, gap=10))
         self.frame_ = tick("Standard window title bar", s["frame"])
+        head("Background picture")
+        self.was = s["picture"], s["picture_strength"]
+        add, self.drop = QPushButton("Choose…"), QPushButton("Remove")
+        add.setAccessibleName("Choose a background picture")
+        self.drop.setAccessibleName("Remove the background picture")
+        add.clicked.connect(self.choose_picture)
+        self.drop.clicked.connect(lambda: self.show_picture(""))
+        self.strength = QSlider(Qt.Orientation.Horizontal)
+        self.strength.setRange(5, 100)
+        self.strength.setPageStep(10)
+        self.strength.setValue(s["picture_strength"])
+        self.strength.setMinimumWidth(150)
+        self.strength.setAccessibleName("Opacity")
+        self.percent = label()
+        self.percent.setMinimumWidth(self.fontMetrics().horizontalAdvance("100%") + 4)
+        tag = label("Opacity")
+        tag.setBuddy(self.strength)
+        self.strength.valueChanged.connect(lambda _: self.show_picture(s["picture"]))
+        out.addLayout(row(add, self.drop, None, tag, self.strength, self.percent, gap=8))
+        self.show_picture(s["picture"])
         head("Updates")
         self.updates = tick("Tell me about new versions", updates.load()["check"])
         self.words = label("", "", True)
@@ -947,6 +1024,27 @@ class Options(Dialog):
         if self.isVisible():
             self.fit()
 
+    def show_picture(self, name):
+        """Shown behind the files straight away; Cancel puts the old one back."""
+        self.app.set_picture(name, self.strength.value())
+        for w in (self.drop, self.strength):
+            w.setEnabled(bool(name))
+        self.percent.setText(f"{self.strength.value()}%")
+
+    def choose_picture(self):
+        kinds = " ".join(f"*.{t}" for t in sorted(self.app.thumbs.TYPES))
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a picture", self.app.dirs.get("Pictures", core.HOME), f"Pictures ({kinds})")
+        if path:
+            try:
+                self.show_picture(icons.keep_background(path))
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(self, "SMC Explorer", str(e) if isinstance(e, ValueError) else ops.explain(e, path))
+
+    def reject(self):
+        self.app.set_picture(*self.was)
+        icons.tidy_backgrounds(self.was[0])
+        super().reject()
+
     def choose(self):
         path = QFileDialog.getExistingDirectory(self, "Choose a folder", self.folder.text())
         if path:
@@ -957,7 +1055,9 @@ class Options(Dialog):
         if self.start.currentData() == "folder" and not os.path.isdir(folder):
             self.words.setText("That folder can't be found. Check the spelling, or press Choose.")
             return self.fit()
+        icons.tidy_backgrounds(self.app.settings["picture"])
         self.app.apply_options({
+            "picture": self.app.settings["picture"], "picture_strength": self.strength.value(),
             "start": self.start.currentData(), "start_folder": folder if self.start.currentData() == "folder" else
             self.app.settings["start_folder"], "new_tabs": self.tabs.isChecked(), "hidden": self.hidden_.isChecked(),
             "extensions": self.extensions.isChecked(), "letters": self.letters.isChecked(), "preview": self.preview.isChecked(),
@@ -1054,7 +1154,8 @@ class Preview(QScrollArea):
             fact("Total size", core.size_text(sum(x.size for x in chosen)) +
                  (" plus folders" if any(x.folder for x in chosen) else ""))
         elif pane.path not in core.SPECIAL:
-            fact("Contains", core.count_text(len(pane.model.rows)))
+            if not pane.blocked:
+                fact("Contains", core.count_text(len(pane.model.rows)))
             fact("Location", pane.path)
         box.addStretch(1)
         self.setWidget(body)
@@ -1281,7 +1382,7 @@ class Toast(QFrame):
 
     def place(self):
         self.adjustSize()
-        self.move((self.parent().width() - self.width()) // 2, self.parent().height() - self.height() - 48)
+        self.move((self.parent().width() - self.width()) // 2, self.parent().split.geometry().bottom() - self.height() - 16)
 
 
 class Properties(Dialog):
@@ -1362,7 +1463,7 @@ class Properties(Dialog):
                 if not item.folder or item.link:
                     total, files = total + item.size, files + 1
                     continue
-                for root, dirs, names in os.walk(item.path):
+                for _, dirs, names in os.walk(item.path):
                     folders += len(dirs)
                     for n in names:
                         if self.stop:

@@ -10,11 +10,11 @@ A Linux file manager that feels at home if you know Windows File Explorer: tabs,
 
 ## Install
 
-1. Download [smcexplorer_0.5.0_all.deb](docs/downloads/smcexplorer_0.5.0_all.deb).
+1. Download [smcexplorer_0.6.0_all.deb](docs/downloads/smcexplorer_0.6.0_all.deb).
 2. Double-click it and choose Install, or run this in the folder that holds it:
 
    ```sh
-   sudo apt install ./smcexplorer_0.5.0_all.deb
+   sudo apt install ./smcexplorer_0.6.0_all.deb
    ```
 
 It needs Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Your current file manager stays installed.
@@ -29,6 +29,9 @@ It needs Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Your curre
 
 ## Good to know
 
+- **Open as root** (right-click a file or folder) asks for your password each time. A folder opens in a window with a red bar. A file opens in your usual app, which doesn't run as root: a small helper saves your changes to the real file.
+- **ZIP files with a password** use AES-256. Windows needs a program such as 7-Zip to open them, unless you choose the older, weaker lock.
+- **Background picture:** right-click a picture and choose Use as background, or set it and its opacity in Options.
 - **Open with → Find another app** searches every program on the computer, takes a typed command, and remembers what you chose for that kind of file.
 - Folder colors and icons show only in SMC Explorer.
 - It asks GitHub about once a day if there is a new version. The check adds nothing about you or your files. Nothing is installed until you click **Update now** and type your password, and the download is checked first. Turn the daily check off in Options.
@@ -51,7 +54,7 @@ packaging/build-deb.sh                 # needs python3-reportlab and fonts-dejav
 
 ### Releasing a new version
 
-Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.5.0` and the .deb attached under its own name; **Update now** in the app needs that file. Everyone is told once the release is out. The tests check that the numbers match.
+Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.6.0` and the .deb attached under its own name; **Update now** in the app needs that file. Everyone is told once the release is out. The tests check that the numbers match.
 
 ## Contact
 

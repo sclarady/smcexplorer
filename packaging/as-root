@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -I
+# Run through pkexec, which asks for the password first. See smcexplorer/root.py.
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, "/usr/lib/smcexplorer")
+from smcexplorer.root import main
+main()

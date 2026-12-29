@@ -9,14 +9,14 @@ import zipfile
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QFileSystemWatcher, QItemSelection, QItemSelectionModel, QSize, Qt, QTimer, QUrl
-from PyQt6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon, QKeySequence
+from PyQt6.QtGui import QAction, QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap
 from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMenu,
                              QMessageBox, QProgressBar, QPushButton, QSplitter, QStackedWidget, QTabBar, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import __version__, archives, core, icons, network, ops, style, updates
+from . import __version__, archives, core, icons, network, ops, root, style, updates
 from .files import SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
-from .parts import Address, Computer, Connect, Dialog, Network, OpenWith, Options, Preview, Properties, Runner, Side, Toast, Update, choose_icon, label, row, swatches
+from .parts import Address, Computer, Connect, Dialog, Lock, Network, OpenWith, Options, Preview, Properties, Runner, Side, Toast, Update, choose_icon, label, row, swatches
 
 WEBSITE = "https://sclarady.github.io/smcexplorer/"
 GUIDE = "SMC-Explorer-User-Guide.pdf"
@@ -45,8 +45,9 @@ class Pane(QStackedWidget):
 
     def __init__(self, app, path):
         super().__init__()
+        self.setObjectName("files")
         self.app, self.path, self.back, self.fwd = app, path, [], []
-        self.words, self.token, self.free, self.loading = "", 0, None, False
+        self.words, self.token, self.free, self.loading, self.blocked = "", 0, None, False, False
         self.want, self.edit_next = [], ""
         self.model = Model(app)
         self.model.renamed.connect(app.renamed)
@@ -74,6 +75,12 @@ class Pane(QStackedWidget):
         box.addWidget(pic)
         box.addSpacing(10)
         box.addWidget(self.note_words)
+        self.note_root = QPushButton("Open as root")
+        self.note_root.setIcon(icons.tool("root", app.colors["ink"]))
+        self.note_root.clicked.connect(lambda: app.open_as_root(self.path, True))
+        self.note_root.hide()
+        box.addSpacing(8)
+        box.addWidget(self.note_root, 0, Qt.AlignmentFlag.AlignHCenter)
         box.addStretch(2)
         self.note.setAcceptDrops(True)
         self.note.installEventFilter(self)
@@ -83,6 +90,16 @@ class Pane(QStackedWidget):
         self.watch.directoryChanged.connect(lambda _: self.soon.start())
         self.soon = QTimer(self, singleShot=True, interval=350)
         self.soon.timeout.connect(self.reload)
+
+    def paintEvent(self, event):
+        """The background picture. Everything on top of it is see-through while there is one."""
+        picture = self.app.picture_for(self.size(), self.devicePixelRatioF())
+        if picture:
+            p = QPainter(self)
+            p.fillRect(self.rect(), QColor(self.app.colors["pane"]))
+            p.setOpacity(self.app.settings["picture_strength"] / 100)
+            p.drawPixmap(0, 0, picture)
+        super().paintEvent(event)
 
     def eventFilter(self, who, event):
         """The empty-folder page still takes right-clicks and drops."""
@@ -131,6 +148,7 @@ class Pane(QStackedWidget):
     def show_place(self):
         """Go to self.path afresh."""
         self.words, self.want = "", []
+        self.blocked = False
         self.model.fill([])
         if self.watch.directories():
             self.watch.removePaths(self.watch.directories())
@@ -178,7 +196,7 @@ class Pane(QStackedWidget):
     def loaded(self, token, result, again):
         if token != self.token:
             return
-        self.loading = False
+        self.loading = self.blocked = False
         found, self.free = result
         if self.view().busy_editing():
             self.soon.start()
@@ -218,17 +236,20 @@ class Pane(QStackedWidget):
     def failed(self, token, error):
         if token != self.token:
             return
-        self.loading, self.free = False, None
+        self.loading, self.free, self.blocked = False, None, True
         self.model.fill([])
         if isinstance(error, PermissionError):
-            self.say_empty("This folder belongs to the system or another user, so it can't be opened here.")
+            can = root.available() and self.real() and not ops.share_of(self.path)
+            self.say_empty("This folder belongs to the system or another user." + (" You can open it as root, the administrator, with your password."
+                           if can else " It can't be opened here."), can)
         elif isinstance(error, FileNotFoundError):
             self.say_empty("This folder is no longer there. It may have been moved or deleted, or its drive was removed.")
         else:
             self.say_empty(ops.explain(error, self.path))
         self.app.place_changed(self)
 
-    def say_empty(self, text):
+    def say_empty(self, text, as_root=False):
+        self.note_root.setVisible(as_root)
         self.note_words.setText(text)
         self.setCurrentWidget(self.note)
 
@@ -321,8 +342,13 @@ class Window(QWidget):
     def __init__(self, path=None, select=None):
         super().__init__()
         self.settings = core.Settings()
+        if root.active:                         # look like the person's own window, apart from the red bar
+            self.settings.update({k: v for k, v in root.sent["look"].items() if k in core.DEFAULTS and type(v) is type(core.DEFAULTS[k])})
+        self.edits, self.backdrop, self.backdrop_ready = [], QPixmap(), {}
         self.dirs, self.drives, self.cut, self.apps = core.user_dirs(), [core.Drive("Linux System", "/", letter="C")], set(), {}
         self.thumbs = Thumbs()
+        if root.active:
+            self.thumbs.TYPES = set()           # root shouldn't take apart pictures from anywhere
         self.runner = Runner(self)
         self.steps, self.current, self.colors = [], None, style.LIGHT
         self.setObjectName("window")
@@ -336,6 +362,7 @@ class Window(QWidget):
         self.runner.progressed.connect(self.show_progress)
         self.runner.count.connect(self.job_changed)
         self.build()
+        self.load_picture()
         self.restyle()
         size = self.settings["geometry"].split("x")
         self.resize(*(max(620, min(5000, int(x))) if i == 0 else max(420, min(4000, int(x))) for i, x in enumerate(size))
@@ -351,8 +378,11 @@ class Window(QWidget):
         background(core.apps, lambda found: setattr(self, "apps", found))
         self.update_timer = QTimer(self, interval=60 * 60 * 1000)       # notices when a day has passed
         self.update_timer.timeout.connect(self.look_for_update)
-        self.update_timer.start()
-        QTimer.singleShot(5000, self.look_for_update)
+        if not root.active:
+            self.update_timer.start()
+            QTimer.singleShot(5000, self.look_for_update)
+        self.edit_timer = QTimer(self, interval=200)
+        self.edit_timer.timeout.connect(self.check_edits)
         QApplication.clipboard().dataChanged.connect(self.clipboard_changed)
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda _: self.restyle()) \
             if hasattr(QGuiApplication.styleHints(), "colorSchemeChanged") else None
@@ -389,6 +419,11 @@ class Window(QWidget):
         line.setSpacing(0)
         self.strip.setLayout(line)
         box.addWidget(self.strip)
+        if root.active:
+            warn = QFrame()
+            warn.setObjectName("root")
+            warn.setLayout(row(label("This window is open as root. Changes here can affect the whole computer.", wrap=True), margins=(14, 7, 14, 7)))
+            box.addWidget(warn)
 
         self.b_back = self.tool("back", "Back (Alt+Left)", self.go_back)
         self.b_fwd = self.tool("fwd", "Forward (Alt+Right)", self.go_forward)
@@ -475,6 +510,10 @@ class Window(QWidget):
         self.update_bar.hide()
         box.addWidget(self.update_bar)
 
+        self.edit_bars = QVBoxLayout()
+        self.edit_bars.setSpacing(0)
+        box.addLayout(self.edit_bars)
+
         self.progress = QFrame()
         self.progress.setObjectName("progress")
         self.progress_words = label()
@@ -535,7 +574,7 @@ class Window(QWidget):
             dark = theme == "dark"
         c = self.colors = style.DARK if dark else style.LIGHT
         QApplication.setPalette(style.palette(c))
-        QApplication.instance().setStyleSheet(style.sheet(c))
+        QApplication.instance().setStyleSheet(style.sheet(c, not self.backdrop.isNull()))
         for b in self.findChildren(QToolButton):
             look = getattr(b, "tool_look", None)
             if look and look[0]:
@@ -628,6 +667,15 @@ class Window(QWidget):
                 self.runner.ended.connect(lambda *_: self.close())
                 event.ignore()
                 return
+        if any(e.copy for e in self.edits):
+            names = "\n".join(e.path for e in self.edits if e.copy)
+            answer = QMessageBox.question(self, "Still editing as root", f"Close now? You are still editing:\n\n{names}\n\nWhat you have saved so far is "
+                                          "kept. Anything you save after closing won't reach the real file.")
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        for e in self.edits:
+            e.finish()
         self.settings["last"] = self.pane().path
         if not self.isMaximized():
             self.settings["geometry"] = f"{self.width()}x{self.height()}"
@@ -726,7 +774,7 @@ class Window(QWidget):
         pane, s = self.pane(), self.settings
         self.name_tab(pane)
         name = core.place_name(pane.path, self.drives, s["letters"])
-        self.setWindowTitle(f"{name} - SMC Explorer")
+        self.setWindowTitle(f"{name} - SMC Explorer" + (" (root)" if root.active else ""))
         self.address.show_path(core.crumbs(pane.path, self.drives, s["letters"]))
         self.find.setPlaceholderText(f"Search {name}")
         self.b_back.setEnabled(bool(pane.back))
@@ -790,7 +838,7 @@ class Window(QWidget):
         """An address that was typed, or a folder button that was clicked."""
         if text in core.SPECIAL:
             return self.go(text)
-        special = {v.lower(): k for k, v in core.SPECIAL.items()} | {"home": core.HOME}
+        special = {v.lower(): k for k, v in core.SPECIAL.items() if k != core.NET or not root.active} | {"home": core.HOME}
         if text.lower() in special:
             return self.go(special[text.lower()])
         if text.startswith("file://"):
@@ -890,7 +938,7 @@ class Window(QWidget):
         self.b_empty.setVisible(trash)
         self.b_empty.setEnabled(bool(pane.model.all))
         shown = len(pane.model.rows)
-        self.status.setText("" if pane.path in (core.PC, core.NET) and not pane.words else
+        self.status.setText("" if pane.blocked or pane.path in (core.PC, core.NET) and not pane.words else
                             f"{core.count_text(shown, 'match' if shown == 1 else 'matche')}" if pane.words else
                             core.count_text(shown))
         size = sum(e.size for e in chosen)
@@ -910,7 +958,7 @@ class Window(QWidget):
         for e in chosen:
             if e.broken:
                 self.toast.say(f"“{e.name}” points to something that's no longer there.")
-            elif not e.folder and not QDesktopServices.openUrl(QUrl.fromLocalFile(e.path)):
+            elif not e.folder and not self.open_file(e.path):
                 self.toast.say(f"No app is set up to open “{e.name}”. Try right-click, Open with.")
         if len(folders) == 1 and (here or not self.settings["new_tabs"]):
             self.go(folders[0].path)
@@ -991,10 +1039,12 @@ class Window(QWidget):
         self.add(menu, "Options", lambda: Options(self).exec())
         menu.addSeparator()
         self.add(menu, "New window", lambda: open_window(pane.path), "Ctrl+N")
-        self.add(menu, "Connect to a shared folder…", self.connect_to)
+        if not root.active:
+            self.add(menu, "Connect to a shared folder…", self.connect_to)
         menu.addSeparator()
         self.add(menu, "User guide (PDF)", self.open_guide, "F1")
-        self.add(menu, "Check for updates", lambda: self.about(True))
+        if not root.active:
+            self.add(menu, "Check for updates", lambda: self.about(True))
         self.add(menu, "About SMC Explorer", self.about)
 
     def color_menu(self):
@@ -1036,6 +1086,8 @@ class Window(QWidget):
             add("Invert selection", self.invert, "Ctrl+Shift+A")
             if pane.real():
                 menu.addSeparator()
+                if self.rootable(pane.path):
+                    add("Open this folder as root", lambda: self.open_as_root(pane.path, True))
                 add("Properties", lambda: Properties(self, [self.entry_here()]).exec(), "Alt+Enter")
             menu.exec(at)
             return
@@ -1052,6 +1104,8 @@ class Window(QWidget):
             add("Extract to…", self.extract_to)
         if not any(e.folder for e in chosen):
             self.open_with(self.submenu(menu, "Open with"), chosen)
+        if one and not one.broken and self.rootable(one.path):
+            add("Open as root", lambda: self.open_as_root(one.path, one.folder))
         if pane.words and one:
             add("Show in its folder", lambda: self.go(os.path.dirname(one.path), one.path))
         menu.addSeparator()
@@ -1062,6 +1116,7 @@ class Window(QWidget):
             add("Paste into this folder", lambda: self.paste(one.path),
                 on=bool(paths_in(QApplication.clipboard().mimeData())))
         add("Compress to ZIP", self.compress)
+        add("Compress to ZIP with a password…", lambda: self.compress(True))
         menu.addSeparator()
         add("Rename", self.rename, "F2", one is not None)
         add("Move to Trash", self.delete, "Delete")
@@ -1076,6 +1131,9 @@ class Window(QWidget):
             self.add(colors, "Back to normal", lambda: self.paint_folders(folders, ""))
         if folders and len(folders) == len(chosen):
             add("Change icon…", lambda: choose_icon(self, folders, self))
+        if one and not one.folder and not one.broken and one.ending in self.thumbs.TYPES:
+            menu.addSeparator()
+            add("Use as background", lambda: self.use_background(one.path))
         if one and one.folder:
             add("Unpin from sidebar" if one.path in self.settings["pins"] else "Pin to sidebar", lambda: self.pin(one.path))
         menu.addSeparator()
@@ -1119,11 +1177,170 @@ class Window(QWidget):
             self.settings.set(opened_with={**before, kind: [box.picked.key, *(k for k in old if k != box.picked.key)][:4]})
 
     def start_app(self, app, paths):
+        if root.active:
+            for path in paths:
+                self.open_file(path, app)
+            return True
+        return self.launch(app, paths)
+
+    def launch(self, app, paths):
         try:
             core.open_in(app, paths)
             return True
         except (OSError, ValueError):
             self.trouble(f"“{app.name}” couldn't be started.")
+
+    # ---------------------------------------------------------------- root
+    def rootable(self, path):
+        return root.available() and not ops.share_of(path)
+
+    def open_outside(self, what):
+        """Opens a path or a web address in its usual app, never as root."""
+        if root.active:
+            try:
+                subprocess.Popen(["xdg-open", what], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True, cwd="/", **root.person)
+            except OSError:
+                return False
+            return True
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(what) if os.path.isabs(what) else QUrl(what))
+
+    def open_file(self, path, app=None):
+        """In a root window, a file the person couldn't change themselves is opened as a copy that is saved back."""
+        if root.active:
+            can = lambda how: subprocess.run(["test", how, path], cwd="/", **root.person).returncode == 0
+            try:
+                own = can("-r") and (can("-w") or os.path.getsize(path) > root.BIGGEST)
+            except OSError:
+                own = False
+            if not own:
+                self.edit_as_root(path, app)
+                return True
+        return self.launch(app, [path]) if app else self.open_outside(path)
+
+    def open_as_root(self, path, folder):
+        if not folder:
+            return self.edit_as_root(path)
+        try:
+            p = root.start("folder", path, self.settings)
+        except OSError:
+            return self.trouble("That couldn't be opened as root.")
+        timer = QTimer(self, interval=400)
+
+        def look():
+            code = p.poll()
+            if code is None:
+                return
+            timer.stop()
+            timer.deleteLater()
+            self.root_ended(code)
+        timer.timeout.connect(look)
+        timer.start()
+
+    def root_ended(self, code):
+        if code == 126:
+            self.toast.say("Nothing was opened, because the password window was closed.")
+        elif code == 127:
+            self.trouble("Your system didn't allow opening that as root.")
+        elif code not in (0, -15):
+            self.trouble("The root window closed unexpectedly.")
+
+    def edit_as_root(self, path, app=None):
+        if any(e.path == path for e in self.edits):
+            return self.toast.say(f"“{os.path.basename(path)}” is already open. Press Done first to open it again.")
+        try:
+            e = root.Editing(path, self.settings)
+        except OSError:
+            return self.trouble("That couldn't be opened as root.")
+        e.app, e.bar = app, None
+        self.edits.append(e)
+        self.edit_timer.start()
+
+    def check_edits(self):
+        for e in list(self.edits):
+            while not e.said.empty():
+                self.heard(e, e.said.get())
+        if not self.edits:
+            self.edit_timer.stop()
+
+    def heard(self, e, said):
+        name = os.path.basename(e.path)
+        if "ready" in said:
+            e.copy = said["ready"]
+            done = QPushButton("Done")
+            done.clicked.connect(e.finish)
+            e.bar = QFrame()
+            e.bar.setObjectName("update")
+            e.bar.setLayout(row(label(f"You are editing “{name}” as root. Each time you save it, {e.path} is changed. Press Done when you have finished.",
+                                      wrap=True), done, margins=(14, 7, 10, 7), gap=12))
+            e.bar.layout().setStretch(0, 1)
+            self.edit_bars.addWidget(e.bar)
+            if e.app:
+                self.launch(e.app, [e.copy])
+            elif not self.open_outside(e.copy):
+                kind, likely = self.likely_apps(e.copy)
+                box = OpenWith(self, [e.copy], likely)
+                if box.exec() and box.picked:
+                    self.launch(box.picked, [e.copy])
+        elif "saved" in said:
+            self.toast.say(f"Saved “{name}” as root")
+            self.pane().reload()
+        elif "changed" in said:
+            answer = QMessageBox.question(self, "Changed meanwhile", f"Something else has changed “{name}” since you opened it.\n\nReplace it with your "
+                                          "version?")
+            if answer == QMessageBox.StandardButton.Yes:
+                e.tell("force")
+        elif "error" in said:
+            self.trouble(said["error"] + ("" if not e.copy else "\n\nYour version is still in the editor, but it isn't saved in the real file."))
+            e.failed = not e.copy
+        elif "left" in said:
+            self.trouble(f"“{name}” wasn't changed. Your version was kept here:\n\n{said['left']}")
+        elif "ended" in said:
+            self.edits.remove(e)
+            if e.bar:
+                e.bar.deleteLater()
+            elif not getattr(e, "failed", False):
+                self.root_ended(said["ended"])
+
+    # ---------------------------------------------------------------- the background picture
+    def load_picture(self):
+        path = "" if root.active else core.picture_path(self.settings)
+        self.backdrop, self.backdrop_ready = QPixmap(path) if path else QPixmap(), {}
+
+    def picture_for(self, size, ratio):
+        """The picture filling this size, or None. The last size is kept, because scaling is slow."""
+        if self.backdrop.isNull() or size.isEmpty():
+            return None
+        key = size.width(), size.height(), ratio
+        if key not in self.backdrop_ready:
+            want = size * ratio
+            big = self.backdrop.scaled(want, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            cut = big.copy((big.width() - want.width()) // 2, (big.height() - want.height()) // 2, want.width(), want.height())
+            cut.setDevicePixelRatio(ratio)
+            self.backdrop_ready = {key: cut}
+        return self.backdrop_ready[key]
+
+    def set_picture(self, name, strength):
+        """Shows it in every window. Not saved yet, so Options can take it back."""
+        for w in windows if self in windows else [self]:
+            new = name != w.settings["picture"]
+            w.settings.update(picture=name, picture_strength=strength)
+            if new:
+                w.load_picture()
+                w.restyle()
+            for pane in w.panes():
+                pane.update()
+
+    def use_background(self, path):
+        try:
+            name = icons.keep_background(path)
+        except (OSError, ValueError) as e:
+            return self.trouble(str(e) if isinstance(e, ValueError) else ops.explain(e, path))
+        self.set_picture(name, self.settings["picture_strength"])
+        icons.tidy_backgrounds(name)
+        for w in windows:
+            w.settings.save()
+        self.toast.say("That's your background now. Change its opacity in Options.")
 
     # ---------------------------------------------------------------- shared folders
     def connect_to(self, url="", user="", ask_now=""):
@@ -1451,18 +1668,25 @@ class Window(QWidget):
                     self.extract(rest, folder, given)
         self.run_job("Extracting", work, words, after=after)
 
-    def compress(self):
+    def compress(self, locked=False):
         pane, chosen = self.pane(), self.pane().selected()
         if not chosen or pane.path == core.TRASH:
             return
         paths, one = [e.path for e in chosen], chosen[0]
         folder = os.path.dirname(one.path)
         stem = ops.split_name(one.name, one.folder)[0] if len(chosen) == 1 else os.path.basename(folder) or "Files"
+        box = Lock(self, f"{stem}.zip") if locked else None
+        if box and not box.exec():
+            return
+        password, older = (box.one.text(), box.older.isChecked()) if box else ("", False)
         started = updates.time.monotonic()
 
         def work(job):
             try:
-                archives.compress(job, paths, folder, f"{stem}.zip")
+                if box:
+                    archives.compress_locked(job, paths, folder, f"{stem}.zip", password, older)
+                else:
+                    archives.compress(job, paths, folder, f"{stem}.zip")
             except ops.Cancelled:
                 pass
 
@@ -1636,7 +1860,7 @@ class Window(QWidget):
             w.update_bar.hide()
 
     def open_download_page(self):
-        QDesktopServices.openUrl(QUrl(updates.PAGE))
+        self.open_outside(updates.PAGE)
 
     def restart(self):
         """Closes every window and starts the version that was just installed, in the same folder."""
@@ -1660,9 +1884,9 @@ class Window(QWidget):
         here = Path(__file__).resolve().parents[1]
         for path in (Path("/usr/share/smcexplorer", GUIDE), here / "docs" / GUIDE):
             if path.exists():
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+                self.open_outside(str(path))
                 return
-        QDesktopServices.openUrl(QUrl(WEBSITE))
+        self.open_outside(WEBSITE)
 
     def about(self, check=False):
         box = Dialog(self)
@@ -1687,10 +1911,11 @@ class Window(QWidget):
                             "Developed by Shawn M. Clarady.", wrap=True))
         links = QLabel('<a href="guide">User guide (PDF)</a> &nbsp;·&nbsp; <a href="' + WEBSITE + '">Website</a> &nbsp;·&nbsp; <a href="mailto:tuxsync@outlook.com">'
                        'tuxsync@outlook.com</a>')
-        links.linkActivated.connect(lambda link: self.open_guide() if link == "guide" else QDesktopServices.openUrl(QUrl(link)))
+        links.linkActivated.connect(lambda link: self.open_guide() if link == "guide" else self.open_outside(link))
         out.addWidget(links)
         look = QPushButton("Check for updates")
         look.setObjectName("go")
+        look.setVisible(not root.active)
         result = label()
 
         found = []
@@ -1779,6 +2004,8 @@ def main():
     app.setDesktopFileName("smcexplorer")
     app.setStyle("Fusion")
     icons.app_themes()
+    if root.available():
+        ops.ROOT_HINT = " To do it as root, the administrator, right-click the folder and choose Open as root."
     path = select = None
     if len(sys.argv) > 1:
         text = sys.argv[1]

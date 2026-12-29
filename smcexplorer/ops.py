@@ -33,13 +33,16 @@ class Cancelled(Exception):
     pass
 
 
+ROOT_HINT = ""          # the window adds how to do it as root, where that's possible
+
+
 def explain(error, path=""):
     """An error in plain words."""
     if isinstance(error, Problem):
         return str(error)
     name = os.path.basename(str(path or getattr(error, "filename", "") or "")) or "this item"
     known = {
-        errno.EACCES: f"You don't have permission to change or read “{name}”.",
+        errno.EACCES: f"You don't have permission to change or read “{name}”." + ROOT_HINT,
         errno.EPERM: f"The system doesn't allow that for “{name}”.",
         errno.ENOENT: f"“{name}” is no longer there.",
         errno.EEXIST: f"“{name}” already exists there.",

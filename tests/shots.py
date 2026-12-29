@@ -262,6 +262,82 @@ during(w.properties, "properties")
 during(lambda: w.about(True), "about")
 during(w.color_menu, "colors")
 
+# Locked ZIP
+def lock():
+    box = gapp.activeModalWidget()
+    QTest.keyClicks(box.one, "secret 1")
+    QTest.keyClicks(box.two, "secret")
+    wait(50)
+    check("Make ZIP waits for both", not box.ok.isEnabled())
+    QTest.keyClicks(box.two, " 1")
+    box.grab().save(str(out / "lock.png"))
+    box.ok.click()
+
+
+w.pane().select(P("Shopping list.txt"))
+QTimer.singleShot(300, lock)
+w.compress(True)
+wait(1500)
+import zipfile  # noqa: E402
+made = home / "Shopping list.zip"
+check("a locked ZIP is made", made.exists() and zipfile.ZipFile(made).infolist()[0].flag_bits & 1)
+key(Qt.Key.Key_Escape)
+made.unlink(missing_ok=True)
+wait(600)
+
+# Background picture
+from smcexplorer import parts  # noqa: E402
+art = QImage(1600, 1000, QImage.Format.Format_RGB32)
+p = QPainter(art)
+g = QLinearGradient(0, 0, 1600, 1000)
+for at, color in ((0, "#0a3d91"), (.5, "#e2558f"), (1, "#ffb347")):
+    g.setColorAt(at, QColor(color))
+p.fillRect(art.rect(), g)
+p.end()
+photo = home / "sunset.png"
+art.save(str(photo))
+spot = lambda: w.stack.grab().toImage().pixelColor(w.stack.width() - 40, w.stack.height() - 40).name()
+plain = spot()
+w.use_background(str(photo))
+wait(300)
+faint = spot()
+check("the picture shows behind the files", faint != plain, (plain, faint))
+w.grab().save(str(out / "background.png"))
+kept = lambda: [p.name for p in (home / ".local/share/smc-explorer").glob("background-*")]
+
+
+def options(act, name):
+    def go():
+        box = gapp.activeModalWidget()
+        act(box)
+        wait(150)
+        box.grab().save(str(out / f"{name}.png"))
+        state["now"] = spot()
+        (box.reject if name.endswith("cancel") else box.finish)()
+    state = {}
+    QTimer.singleShot(300, go)
+    parts.Options(w).exec()
+    wait(200)
+    return state["now"]
+
+
+strong = options(lambda b: b.strength.setValue(90), "options-cancel")
+check("opacity shows at once, and Cancel takes it back", strong not in (faint, plain) and spot() == faint, (strong, spot()))
+options(lambda b: b.show_picture(""), "options-remove-cancel")
+check("Cancel brings a removed picture back", spot() == faint and len(kept()) == 1, (spot(), kept()))
+options(lambda b: b.strength.setValue(60), "options-picture")
+check("OK keeps it", core.Settings()["picture_strength"] == 60 and core.picture_path(core.Settings()))
+w.set_view("l"); wait(300)
+w.grab().save(str(out / "background-icons.png"))
+w.go(core.PC); wait(500)
+w.grab().save(str(out / "background-pc.png"))
+w.go(str(home)); wait(300)
+w.set_view("details")
+options(lambda b: b.show_picture(""), "options-removed")
+check("and it can be removed", spot() == plain and not kept(), (spot(), kept()))
+photo.unlink()
+wait(600)
+
 # Open with
 LIST = str(home / "Shopping list.txt")
 apps = home / ".local/share/applications"
