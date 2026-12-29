@@ -35,7 +35,7 @@ def look(name, act):
             pix = each.pixmap()
             need = pix.deviceIndependentSize().height() if not pix.isNull() else \
                 each.heightForWidth(each.width()) if each.wordWrap() else each.sizeHint().height()
-            if each.text() or not pix.isNull():
+            if each.isVisible() and (each.text() or not pix.isNull()):
                 if each.height() < need - 1 or not box.rect().contains(each.geometry()):
                     bad += 1
                     print(f"CUT OFF in {name}: {each.text()[:50]!r} has {each.height()}, needs {need}")
@@ -74,6 +74,9 @@ def update_stage(act):
 
 look("update-failed", lambda: update_stage(lambda b: b.failed(updates.Trouble("The update couldn't be installed. E: " + "A long reason " * 12))))
 look("update-done", lambda: update_stage(lambda b: b.finished_update(None)))
+from smcexplorer import extras  # noqa: E402
+look("rename-many", lambda: extras.RenameMany(w, w.pane().model.rows * 3).exec())
+look("space", lambda: extras.SpaceWindow(w, home).exec())
 look("chooser", lambda: parts.choose_icon(w, w.pane().selected(), w))
 print("ALL FIT" if not bad else f"{bad} CUT OFF")
 os._exit(bool(bad))

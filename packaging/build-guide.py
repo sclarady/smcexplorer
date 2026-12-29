@@ -74,7 +74,7 @@ points("<b>Double-click</b> a folder to open it, or a file to open it in its usu
        "with</b> to pick another app.",
        "<b>Back, Forward and Up</b> are at the top left. The side buttons on a mouse work too.",
        "Click any folder name in the <b>address bar</b> to jump to it. Click the empty part to type a path.",
-       "The <b>+</b> next to the tabs opens a new tab. Middle-click a tab to close it.",
+       "The <b>+</b> next to the tabs opens a new tab. Middle-click a tab to close it. <b>Ctrl+Shift+T</b> brings back a tab you closed.",
        "Type in the <b>search box</b> to look for names in this folder and everything inside it. Press Esc to go back.",
        "Right-click a folder and choose <b>Pin to sidebar</b> to keep it on the left.")
 p("This PC and drives", h2)
@@ -95,6 +95,8 @@ p("Open a file in another app", h2)
 p("Right-click the file and choose <b>Open with</b>. If the app isn't listed, choose <b>Find another app</b> and type its name. That "
   "searches every program on your computer. You can also type a command, or press <b>Browse</b> to pick a program's own file, such as an "
   "AppImage. The app you choose is listed first next time.")
+p("To make double-click open that kind of file in an app from now on, use <b>Open with</b>, then <b>Always open with</b>. Or tick <b>Always use "
+  "it for this kind of file</b> in the Find another app window. This changes it for your whole desktop.")
 p("If a file with that name is already there", h2)
 picture("clash.png", 3.9, "<b>Keep both</b> gives the new one a number. <b>Replace</b> puts the old one in the Trash.")
 p("How your files are kept safe", h2)
@@ -110,6 +112,30 @@ p("System files belong to root, the administrator. Right-click a folder and choo
   "opens with a red bar, and it can change anything on the computer, so close it when you have finished.")
 p("<b>Open as root</b> on a file lets you edit it in your usual app. Each time you save, the real file is changed. Press <b>Done</b> in the bar at "
   "the bottom when you have finished.")
+story.append(PageBreak())
+
+p("Rename many files at once", h1)
+p("Select the files, then press <b>F2</b> or right-click and choose <b>Rename them all</b>. You can give them one name and a number, replace "
+  "words in their names, or add words at the front or end.")
+picture("rename.png", 4.6, "The new names are shown before anything changes.")
+p("The numbers follow the order in the window, so sort the files first if the order matters. If a name can't be used, it turns red and nothing "
+  "is renamed. Ctrl+Z puts all the old names back.")
+story.append(PageBreak())
+
+p("Two folders side by side", h1)
+p("Press <b>Side by side</b> at the top right, or right-click a folder and choose <b>Open side by side</b>. Drag files from one side to the other, "
+  "or right-click them and choose <b>Copy to the other side</b> or <b>Move to the other side</b>.")
+picture("sides.png", 5.6, "The side with the blue line is the one the buttons and the address bar work on. Click a side, or press F6, to switch.")
+p("Open a terminal in a folder", h1)
+p("Right-click a folder, or an empty part of the window, and choose <b>Open terminal here</b>. <b>Shift+F4</b> does the same.")
+story.append(PageBreak())
+
+p("Find what's filling a drive", h1)
+p("Right-click a drive or a folder and choose <b>What's using space</b>. It is also in the <b>…</b> menu. Adding up a full drive can take a few minutes.")
+picture("space.png", 4.7, "Double-click a folder to look inside it. Biggest files lists single files from the whole drive or folder.")
+points("Select something and press <b>Show in its folder</b> to look at it first.",
+       "<b>Move to Trash</b> doesn't free any space until you empty the Trash.",
+       "Leave folders such as <b>/usr</b>, <b>/var</b> and <b>/lib</b> alone. Linux needs them.")
 story.append(PageBreak())
 
 p("ZIP files and other archives", h1)
@@ -148,8 +174,8 @@ story.append(PageBreak())
 
 p("Options", h1)
 p("Choose <b>Options</b> in the <b>…</b> menu.")
-points("<b>Open SMC Explorer to</b> sets where a new window starts: Home, This PC, Network, the last folder you were in, or a folder you "
-       "choose. If that place isn't there, it opens to Home.",
+points("<b>Open SMC Explorer to</b> sets where a new window starts: Home, This PC, Network, the last folder you were in, the tabs you had open last time, or a "
+       "folder you choose. If that place isn't there, it opens to Home.",
        "<b>Open each folder in a new tab</b> makes double-clicking a folder open a new tab. To stay in the same tab once, right-click the "
        "folder and choose <b>Open in this tab</b>.")
 picture("options.png", 3.6, "The … menu also has Select all, Select none, Invert selection and Properties.")
@@ -179,9 +205,11 @@ story.append(PageBreak())
 p("Keyboard shortcuts", h1)
 table([["Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut, paste"], ["Ctrl+Z", "Undo"], ["Delete", "Move to Trash"], ["F2", "Rename"],
        ["Ctrl+Shift+N", "New folder"], ["Ctrl+A, Ctrl+Shift+A", "Select all, invert selection"], ["Alt+Left, Alt+Right, Alt+Up", "Back, forward, up one folder"],
-       ["Ctrl+T, Ctrl+W, Ctrl+Tab", "New tab, close tab, next tab"], ["Ctrl+N", "New window"], ["Ctrl+L", "Type an address"],
+       ["Ctrl+T, Ctrl+W, Ctrl+Tab", "New tab, close tab, next tab"], ["Ctrl+Shift+T", "Bring back a closed tab"], ["Ctrl+Shift+S, F6", "Side by side, other side"], ["Shift+F4", "Open terminal here"], ["Ctrl+N", "New window"], ["Ctrl+L", "Type an address"],
        ["Ctrl+F", "Search"], ["Ctrl+H", "Show or hide hidden files"], ["Alt+P", "Show or hide the preview"],
        ["Alt+Enter", "Properties"], ["F5, F1", "Refresh, this guide"]], [2.8, 4.0])
+story.append(PageBreak())
+
 p("Updates", h1)
 p("Once a day SMC Explorer looks online for a newer version and shows a bar at the bottom if there is one. Click <b>Update now</b> "
   "and it downloads the new version, checks it, asks for your password to install it, and offers to restart. It sends nothing about "

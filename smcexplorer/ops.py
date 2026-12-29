@@ -10,6 +10,7 @@ Rules this file keeps:
 import ctypes
 import errno
 import os
+import re
 import shutil
 import stat
 import time
@@ -174,6 +175,12 @@ def rename(path, name):
     new = os.path.join(os.path.dirname(path), name)
     if new == path:
         return path, []
+    _rename_free(path, new)
+    return new, [("move", new, path)]
+
+
+def _rename_free(path, new):
+    name = os.path.basename(new)
     try:
         rename_new(path, new)
     except FileExistsError:
@@ -183,7 +190,79 @@ def rename(path, name):
             os.rename(path, new)
         else:
             raise Problem(f"“{name}” already exists here.") from None
-    return new, [("move", new, path)]
+
+
+def new_names(items, how, a="", b="", start=1, zeros=False, any_case=False):
+    """New names for items, a list of (name, is a folder), in order. Endings such as .jpg are kept.
+
+    how: "number" (a, then a number), "replace" (a becomes b) or "add" (a in front, b behind)."""
+    out, wide = [], len(str(start + len(items) - 1)) if zeros else 1
+    for n, (name, folder) in enumerate(items, start):
+        stem, end = split_name(name, folder)
+        if how == "number":
+            stem = f"{a.strip()} {n:0{wide}}".strip()
+        elif how == "replace" and a:
+            stem = re.sub(re.escape(a), lambda _: b, stem, flags=re.I if any_case else 0)
+        elif how == "add":
+            stem = a + stem + b
+        out.append(stem + end)
+    return out
+
+
+def names_trouble(paths, names):
+    """{position: what is wrong} for a set of new names, before anything is changed."""
+    bad, seen = {}, {}
+    old = set(paths)
+    for i, (path, name) in enumerate(zip(paths, names)):
+        new = os.path.join(os.path.dirname(path), name)
+        try:
+            check_name(name)
+            if name != name.strip():
+                raise Problem("A name can't start or end with a space.")
+        except Problem as e:
+            bad[i] = str(e)
+            continue
+        if new in seen:
+            bad[i] = bad[seen[new]] = "Two items would get this name."
+        elif new != path and new not in old and os.path.lexists(new) and not (new.lower() == path.lower() and os.path.samefile(path, new)):
+            bad[i] = "Something else here has this name."
+        seen.setdefault(new, i)
+    return bad
+
+
+def rename_many(job, paths, names):
+    """Gives every item its new name, or changes nothing. Names can be swapped around among the items."""
+    trouble = names_trouble(paths, names)
+    if trouble:
+        i = min(trouble)
+        raise Problem(f"“{names[i]}”: {trouble[i]}")
+    left = {p: os.path.join(os.path.dirname(p), n) for p, n in zip(paths, names) if n != os.path.basename(p)}
+    for path in left:
+        protect(path)
+    done, job.total = [], len(left)
+
+    def move(now, new):
+        _rename_free(now, new)
+        done.append(("move", new, now))
+    try:
+        while left:
+            job._check()
+            ready = [p for p, new in left.items() if new not in left or new == p]
+            if not ready:                               # they are waiting for each other, so one steps aside
+                path = next(iter(left))
+                aside = os.path.join(os.path.dirname(path), PART + uuid.uuid4().hex)
+                move(path, aside)
+                left[aside] = left.pop(path)
+                continue
+            for path in ready:
+                move(path, left.pop(path))
+                job._tick(1, os.path.basename(path))
+    except (OSError, Cancelled):
+        for _, new, old in reversed(done):
+            rename_new(new, old)
+        raise
+    job.made += [os.path.join(os.path.dirname(p), n) for p, n in zip(paths, names)]
+    job.undo += done
 
 
 def new_folder(folder, name="New folder"):

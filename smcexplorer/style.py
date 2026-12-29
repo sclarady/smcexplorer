@@ -89,6 +89,10 @@ QHeaderView::down-arrow { image: url(%(down)s); width: 12px; height: 12px; }
 #sample { background: %(pane)s; border: 1px solid %(line)s; border-radius: 6px; padding: 8px; }
 #title { font-size: 13pt; font-weight: 600; } #dim { color: %(dim)s; } #strong { font-weight: 600; }
 #change { padding: 6px; color: %(acc)s; } #swatch { padding: 3px; } #swatch:focus { border: 1px dashed %(dim)s; padding: 2px; } #swatch:checked { border: 2px solid %(acc)s; padding: 1px; background: transparent; }
+#half { background: %(side)s; border-bottom: 2px solid %(line)s; } #half[on="true"] { border-bottom: 2px solid %(acc)s; }
+#half QLabel { color: %(dim)s; } #half[on="true"] QLabel { color: %(ink)s; font-weight: 600; }
+QTreeWidget#rows { border: 1px solid %(line)s; border-radius: 6px; }
+QPushButton#pick { padding: 5px 14px; } QPushButton#pick:checked { background: %(sel)s; border-color: %(acc)s; font-weight: 600; }
 #status { border-top: 1px solid %(line)s; } #status QLabel { color: %(dim)s; }
 #card { background: transparent; border: 1px solid %(line)s; border-radius: 8px; }
 #card:hover, #card:focus { background: %(hov)s; }

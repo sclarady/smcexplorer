@@ -470,11 +470,16 @@ class Details(FileView, QTreeView):
 
     def fit(self):
         """The Name column takes whatever room the others leave."""
-        others, room = sum(self.columnWidth(n) for n in (1, 2, 3)), self.viewport().width()
+        room = self.viewport().width()
+        paired, by = self.pane.paired, self.app.settings["sort"]
+        self.setColumnHidden(2, paired and room < 600 and by != "type")        # side by side there isn't room for everything
+        self.setColumnHidden(3, paired and room < 460 and by != "size")
+        self.setColumnHidden(1, paired and room < 330 and by != "date")
+        others = sum(self.columnWidth(n) for n in (1, 2, 3))
         if not self.isColumnHidden(4):
             self.setColumnWidth(4, max(150, (room - others) // 2))
             others += self.columnWidth(4)
-        self.setColumnWidth(0, max(180, room - others))
+        self.setColumnWidth(0, max(130 if paired else 180, room - others))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

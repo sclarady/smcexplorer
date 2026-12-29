@@ -280,6 +280,8 @@ class Side(QListWidget):
             rows.append(("Safely remove", lambda: app.eject(drive)))
         if drive and drive.network and ops.share_of(drive.mount):
             rows.append(("Disconnect", lambda: app.disconnect_from(drive)))
+        if path and path not in core.SPECIAL:
+            rows.append(("What's using space…", lambda: app.space_in(path)))
         if path == core.NET:
             rows.append(("Connect to a shared folder…", app.connect_to))
         if path in app.settings["pins"]:
@@ -438,6 +440,11 @@ class Computer(Cards):
             note = f"{core.size_text(d.size)}, click to open" if not d.mount else "Connected" if d.network else "Not responding"
         b = card(icons.pixmap(*drive_look(d), size=48, ratio=ratio), name, note, bar)
         b.clicked.connect(lambda: app.go(d.mount) if d.mount else app.open_drive(d))
+        if d.mount:
+            b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda at: app.pop_menu(
+                [("Open", lambda: app.go(d.mount)), ("Open in new tab", lambda: app.new_tab(d.mount)),
+                 ("What's using space…", lambda: app.space_in(d.mount))], at=b.mapToGlobal(at)))
         return b
 
 
@@ -588,6 +595,10 @@ class OpenWith(Dialog):
         out.addWidget(self.note)
         self.terminal = QCheckBox("It works in a terminal window (like nano or vim)")
         out.addWidget(self.terminal)
+        kind = app.kind_words(paths[0]) if len({app.likely_apps(p)[0] for p in paths[:50]}) == 1 else ""
+        self.always = QCheckBox(f"Always use it for this kind of file ({kind})")
+        self.always.setVisible(bool(kind))
+        out.addWidget(self.always)
         browse, self.yes, no = QPushButton("Browse…"), QPushButton("Open"), QPushButton("Cancel")
         browse.setToolTip("Pick the program's own file, such as an AppImage")
         self.yes.setObjectName("go")
@@ -928,7 +939,7 @@ class Connect(Dialog):
         background(work, done, failed)
 
 
-STARTS = {"home": "Home", "pc": "This PC", "net": "Network", "last": "The last folder I was in", "folder": "A folder I choose"}
+STARTS = {"home": "Home", "pc": "This PC", "net": "Network", "last": "The last folder I was in", "tabs": "The tabs I had open last time", "folder": "A folder I choose"}
 
 
 class Options(Dialog):
@@ -1463,13 +1474,13 @@ class Properties(Dialog):
                 if not item.folder or item.link:
                     total, files = total + item.size, files + 1
                     continue
-                for _, dirs, names in os.walk(item.path):
+                for where, dirs, names in os.walk(item.path):
                     folders += len(dirs)
                     for n in names:
                         if self.stop:
                             return None
                         try:
-                            total += os.lstat(os.path.join(root, n)).st_size
+                            total += os.lstat(os.path.join(where, n)).st_size
                             files += 1
                         except OSError:
                             pass

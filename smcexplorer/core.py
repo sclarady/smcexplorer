@@ -2,6 +2,8 @@
 """Reading folders, drives and settings. Changes nothing except the app's own settings and folder colors."""
 import configparser
 import errno
+import hashlib
+import heapq
 import json
 import os
 import re
@@ -45,7 +47,7 @@ def icons_dir():
 DEFAULTS = {"view": "details", "sort": "name", "descending": False, "hidden": False, "extensions": True,
             "letters": False, "preview": True, "theme": "light", "frame": False, "pins": [], "colors": {}, "icons": {},
             "geometry": "", "columns": [],
-            "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": [], "opened_with": {}, "picture": "", "picture_strength": 25}
+            "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": [], "opened_with": {}, "picture": "", "picture_strength": 25, "tabs": [], "tab": 0}
 
 
 class Settings(dict):
@@ -532,6 +534,135 @@ def command(text, terminal=False):
         return None
     run = shlex.join([os.path.abspath(found), *argv[1:]]).replace("%", "%%")
     return App(("term:" if terminal else "run:") + text.strip(), os.path.basename(found), run=run, terminal=terminal)
+
+
+def always(app, kind):
+    """Makes double-click open this kind of file in app, everywhere on the desktop. Returns whether it took."""
+    key = app.key
+    if not app.takes or key.startswith(("run:", "term:", "file:")):     # it needs a shortcut that has room for files
+        words = [w for w in shlex.split(app.run) if not re.fullmatch(r"%[a-zA-Z]", w)]
+        words = [re.sub(r"%([a-zA-Z%])", lambda m: "%" if m[1] == "%" else "", w) for w in words]
+        if "%" in words[0]:                                 # gio looks for the program before reading %% as %
+            words.insert(0, "env")
+        quoted = " ".join('"' + re.sub(r'(["`$\\])', r"\\\1", w).replace("\\", "\\\\").replace("%", "%%") + '"' for w in words)
+        key = f"smcexplorer-{hashlib.sha1(quoted.encode()).hexdigest()[:10]}.desktop"
+        folder = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share"), "applications")
+        os.makedirs(folder, exist_ok=True)
+        kinds = {kind}
+        old = read_app(os.path.join(folder, key), key)
+        if old:
+            kinds |= old.types
+        name = re.sub(r"[\x00-\x1f\\]", " ", app.name)
+        with open(os.path.join(folder, key), "w", encoding="utf-8") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec={quoted} %F\nIcon={app.icon}\nNoDisplay=true\n"
+                    f"Terminal={'true' if app.terminal else 'false'}\nMimeType={';'.join(sorted(kinds))};\n")
+        subprocess.run(["update-desktop-database", "-q", folder], stdin=subprocess.DEVNULL, capture_output=True) \
+            if shutil.which("update-desktop-database") else None
+    subprocess.run(["gio", "mime", kind, key], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    for tool in ("kbuildsycoca6", "kbuildsycoca5"):                     # so KDE notices straight away
+        if shutil.which(tool):
+            subprocess.run([tool], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            break
+    said = subprocess.run(["gio", "mime", kind], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+                          env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout
+    return key in said.split("\n")[0]
+
+
+def terminal():
+    """The terminal program to use: the one chosen in KDE's settings, or the first one that is installed."""
+    chosen = ""
+    try:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+        found = re.search(r"^TerminalApplication=(.+)$", Path(base, "kdeglobals").read_text(), re.M)
+        chosen = found[1].split()[0] if found else ""
+    except (OSError, UnicodeDecodeError, IndexError):
+        pass
+    for name in (chosen, "konsole", "x-terminal-emulator", "gnome-terminal", "xfce4-terminal", "mate-terminal", "tilix", "kitty", "alacritty", "xterm"):
+        if name and shutil.which(name):
+            return name
+    return ""
+
+
+def open_terminal(folder):
+    name = terminal()
+    if not name:
+        raise OSError("no terminal")
+    subprocess.Popen([name, *(["--workdir", folder] if os.path.basename(name) == "konsole" else [])], cwd=folder, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+class Space:
+    """How much room everything below a folder takes, without leaving its drive. Reads only names and sizes."""
+
+    def __init__(self, top):
+        self.top, self.seen, self.locked, self.stop = top, 0, 0, False
+        self.sizes, self.inside, self.big = {}, {}, []      # {folder: bytes}, {folder: [folders in it]}, [(bytes, date, file)]
+
+    def measure(self):
+        os.scandir(self.top).close()                        # says so if it can't be opened at all
+        mounts, share = set(), bool(share_of(self.top))     # network folders don't say how many blocks
+        try:
+            for line in Path("/proc/self/mounts").read_text(errors="surrogateescape").splitlines():
+                mounts.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[1]))
+        except (OSError, IndexError):
+            pass
+        order, linked = [self.top], set()
+        self.sizes[self.top] = 0
+        self.own = {}
+        for folder in order:                                # grows while it is being read
+            own = 0
+            try:
+                with os.scandir(folder) as items:
+                    for item in items:
+                        if self.stop:
+                            return None
+                        self.seen += 1
+                        try:
+                            st = item.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            if item.path not in mounts:     # stay on this drive
+                                order.append(item.path)
+                                self.inside.setdefault(folder, []).append(item.path)
+                                self.sizes[item.path] = 0
+                                own += st.st_blocks * 512
+                            continue
+                        if st.st_nlink > 1:                 # the same file under several names is counted once
+                            if (st.st_dev, st.st_ino) in linked:
+                                continue
+                            linked.add((st.st_dev, st.st_ino))
+                        size = st.st_size if share else st.st_blocks * 512
+                        own += size
+                        if stat.S_ISREG(st.st_mode) and size:
+                            entry = (size, st.st_mtime, item.path)
+                            if len(self.big) < 200:
+                                heapq.heappush(self.big, entry)
+                            elif entry > self.big[0]:
+                                heapq.heapreplace(self.big, entry)
+            except OSError:
+                self.locked += 1
+            self.own[folder] = own
+        for folder in reversed(order):
+            self.sizes[folder] += self.own[folder]
+            if folder != self.top:
+                self.sizes[os.path.dirname(folder)] += self.sizes[folder]
+        self.big.sort(reverse=True)
+        return self
+
+    def forget(self, path):
+        """Takes something that was removed out of the figures."""
+        size = self.sizes.get(path)
+        if size is None:
+            size = next((s for s, _, p in self.big if p == path), 0)
+            if os.path.dirname(path) in self.own:
+                self.own[os.path.dirname(path)] -= size
+        else:
+            self.inside[os.path.dirname(path)].remove(path)
+        self.big = [b for b in self.big if b[2] != path and not b[2].startswith(path + "/")]
+        while path != self.top:
+            path = os.path.dirname(path)
+            self.sizes[path] -= size
 
 
 def app_of(key, apps):

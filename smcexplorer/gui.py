@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QInputD
                              QVBoxLayout, QWidget)
 
 from . import __version__, archives, core, icons, network, ops, root, style, updates
+from .extras import RenameMany, SpaceWindow
 from .files import SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
 from .parts import Address, Computer, Connect, Dialog, Lock, Network, OpenWith, Options, Preview, Properties, Runner, Side, Toast, Update, choose_icon, label, row, swatches
 
@@ -48,7 +49,7 @@ class Pane(QStackedWidget):
         self.setObjectName("files")
         self.app, self.path, self.back, self.fwd = app, path, [], []
         self.words, self.token, self.free, self.loading, self.blocked = "", 0, None, False, False
-        self.want, self.edit_next = [], ""
+        self.want, self.edit_next, self.paired = [], "", False
         self.model = Model(app)
         self.model.renamed.connect(app.renamed)
         self.details, self.icons = Details(app, self, self.model), Icons(app, self, self.model)
@@ -312,6 +313,75 @@ class Pane(QStackedWidget):
             self.arrange()
 
 
+class Half(QWidget):
+    """A pane, with its name above it while two are side by side."""
+
+    def __init__(self, app, holder, pane):
+        super().__init__()
+        self.pane = pane
+        self.head = QFrame()
+        self.head.setObjectName("half")
+        self.words = label()
+        self.words.setMinimumWidth(40)
+        shut = app.tool("x", "Close this side", lambda: app.close_side(pane), size=14)
+        shut.setIcon(icons.tool("x", app.colors["ink"], app.colors["off"]))
+        self.head.setLayout(row(self.words, None, shut, margins=(12, 2, 4, 2)))
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addWidget(self.head)
+        box.addWidget(pane, 1)
+
+
+class Holder(QSplitter):
+    """What one tab shows: a pane, or two of them side by side. active is the one being used."""
+
+    def __init__(self, app, panes):
+        super().__init__()
+        self.app, self.halves, self.active = app, [], panes[0]
+        self.setChildrenCollapsible(False)
+        self.setHandleWidth(1)
+        for pane in panes:
+            self.put(pane)
+
+    @property
+    def panes(self):
+        return [h.pane for h in self.halves]
+
+    def other(self, pane):
+        return next((p for p in self.panes if p is not pane), None)
+
+    def put(self, pane):
+        half = Half(self.app, self, pane)
+        self.halves.append(half)
+        self.addWidget(half)
+        self.setSizes([1000] * len(self.halves))
+        self.mark()
+
+    def drop(self, pane):
+        half = next(h for h in self.halves if h.pane is pane)
+        self.halves.remove(half)
+        half.hide()
+        half.deleteLater()
+        self.active = self.halves[0].pane
+        self.mark()
+
+    def mark(self):
+        two = len(self.halves) > 1
+        for h in self.halves:
+            h.head.setVisible(two)
+            on = two and h.pane is self.active
+            h.words.setText(core.place_name(h.pane.path, self.app.drives, self.app.settings["letters"]).replace("\n", " "))
+            if h.head.property("on") != on:
+                h.head.setProperty("on", on)
+                for w in (h.head, h.words):
+                    w.style().unpolish(w)
+                    w.style().polish(w)
+            if h.pane.paired != two:
+                h.pane.paired = two
+                h.pane.details.fit()
+
+
 class Strip(QWidget):
     """The top row: tabs, and room to drag the window by."""
 
@@ -335,6 +405,11 @@ class Tabs(QTabBar):
             return
         super().mousePressEvent(event)
 
+    def contextMenuEvent(self, event):
+        i, app = self.tabAt(event.pos()), self.window()
+        if i >= 0:
+            app.tab_menu(i, event.globalPos())
+
 
 class Window(QWidget):
     EDGE = 5
@@ -351,6 +426,9 @@ class Window(QWidget):
             self.thumbs.TYPES = set()           # root shouldn't take apart pictures from anywhere
         self.runner = Runner(self)
         self.steps, self.current, self.colors = [], None, style.LIGHT
+        self.closed, self.spaces = [], []       # tabs that can be brought back; open "What's using space" windows
+        self.tab_timer = QTimer(self, singleShot=True, interval=1500)
+        self.tab_timer.timeout.connect(self.keep_tabs)
         self.setObjectName("window")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setWindowTitle("SMC Explorer")
@@ -367,7 +445,8 @@ class Window(QWidget):
         size = self.settings["geometry"].split("x")
         self.resize(*(max(620, min(5000, int(x))) if i == 0 else max(420, min(4000, int(x))) for i, x in enumerate(size))
                     if len(size) == 2 and all(x.isdigit() for x in size) else (1180, 740))
-        self.new_tab(path or self.start_place())
+        if path or not self.start_tabs():
+            self.new_tab(path or self.start_place())
         if select:
             self.pane().want = [select]
         self.mounted = None
@@ -477,13 +556,15 @@ class Window(QWidget):
         self.b_more.setMenu(self.live_menu(self.fill_more))
         for b in (self.b_new, self.b_sort, self.b_view, self.b_more):
             b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.b_sides = self.tool("split", "Two folders side by side (Ctrl+Shift+S)", self.toggle_sides, "acc", "Side by side")
+        self.b_sides.setCheckable(True)
         self.b_preview = self.tool("pane", "Show or hide the preview (Alt+P)", self.toggle_preview, "acc", "Preview")
         self.b_preview.setCheckable(True)
         self.b_preview.setChecked(self.settings["preview"])
         tools.setLayout(row(self.b_new, rule(), self.b_restore, self.b_empty, self.b_cut, self.b_copy, self.b_paste,
                             self.b_rename, self.b_delete, rule(), self.b_extract, self.b_color, self.b_sort, self.b_view, self.b_more, None,
-                            self.b_preview, gap=2, margins=(10, 0, 10, 7)))
-        self.words_buttons = [self.b_color, self.b_sort, self.b_view, self.b_preview]
+                            self.b_sides, self.b_preview, gap=2, margins=(10, 0, 10, 7)))
+        self.words_buttons = [self.b_color, self.b_sort, self.b_view, self.b_sides, self.b_preview]
         box.addWidget(tools)
 
         self.split = QSplitter()
@@ -538,6 +619,7 @@ class Window(QWidget):
         for keys, act in (("Alt+Left", self.go_back), ("Backspace", self.go_back), ("Alt+Right", self.go_forward),
                           ("Alt+Up", self.go_up), ("F5", self.refresh), ("Ctrl+T", lambda: self.new_tab(self.pane().path)),
                           ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
+                          ("Ctrl+Shift+T", self.reopen_tab), ("Ctrl+Shift+S", self.toggle_sides), ("F6", self.other_side), ("Shift+F4", self.terminal_here),
                           ("Ctrl+Tab", lambda: self.next_tab(1)), ("Ctrl+Shift+Tab", lambda: self.next_tab(-1)),
                           ("Ctrl+L", self.address.edit), ("Alt+D", self.address.edit), ("Ctrl+F", self.find.setFocus),
                           ("F3", self.find.setFocus), ("Ctrl+N", lambda: open_window(self.pane().path)),
@@ -676,7 +758,11 @@ class Window(QWidget):
                 return
         for e in self.edits:
             e.finish()
+        for s in list(self.spaces):
+            s.close()
+        self.tab_timer.stop()
         self.settings["last"] = self.pane().path
+        self.settings["tabs"], self.settings["tab"] = self.open_tabs(), self.tabs.currentIndex()
         if not self.isMaximized():
             self.settings["geometry"] = f"{self.width()}x{self.height()}"
         self.settings.save()
@@ -688,13 +774,16 @@ class Window(QWidget):
 
     # ---------------------------------------------------------------- tabs and going places
     def panes(self):
-        return [self.stack.widget(i) for i in range(self.stack.count())]
+        return [p for i in range(self.stack.count()) for p in self.stack.widget(i).panes]
 
     def pane(self):
         return self.current
 
     def tab_of(self, pane):
-        return next((i for i in range(self.tabs.count()) if self.tabs.tabData(i) is pane), -1)
+        return next((i for i in range(self.tabs.count()) if pane in self.tabs.tabData(i).panes), -1)
+
+    def holder(self):
+        return self.stack.currentWidget()
 
     def close_button(self, i):
         b = QToolButton()
@@ -703,30 +792,39 @@ class Window(QWidget):
         b.setAccessibleName("Close tab")
         b.setToolTip("Close tab (Ctrl+W)")
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        pane = self.tabs.tabData(i)
-        b.clicked.connect(lambda: self.close_tab(self.tab_of(pane)))
+        holder = self.tabs.tabData(i)
+        b.clicked.connect(lambda: self.close_tab(self.tab_of(holder.active)))
         self.tabs.setTabButton(i, QTabBar.ButtonPosition.RightSide, b)
 
-    def new_tab(self, path):
-        pane = Pane(self, path)
-        self.stack.addWidget(pane)
+    def new_tab(self, *paths, at=None):
+        """A tab with one folder, or two side by side."""
+        panes = [Pane(self, p) for p in paths]
+        holder = Holder(self, panes)
+        self.stack.addWidget(holder)
         self.tabs.blockSignals(True)
-        i = self.tabs.addTab("")
-        self.tabs.setTabData(i, pane)
+        i = self.tabs.addTab("") if at is None else self.tabs.insertTab(at, "")
+        self.tabs.setTabData(i, holder)
         self.tabs.setCurrentIndex(i)
         self.tabs.blockSignals(False)
         self.close_button(i)
         self.tab_changed(i)
-        pane.show_place()
-        self.name_tab(pane)
+        for pane in panes:
+            pane.show_place()
+        self.name_tab(panes[0])
+        return panes
 
     def tab_changed(self, i):
-        pane = self.tabs.tabData(i)
-        if not pane:
-            return
+        holder = self.tabs.tabData(i)
+        if holder:
+            self.stack.setCurrentWidget(holder)
+            self.use(holder.active)
+
+    def use(self, pane):
+        """Makes this the pane that the buttons, the address and the keyboard work on."""
         self.find_timer.stop()
-        self.current = pane
-        self.stack.setCurrentWidget(pane)
+        self.current = self.holder().active = pane
+        self.holder().mark()
+        self.b_sides.setChecked(len(self.holder().panes) > 1)
         self.find.blockSignals(True)
         self.find.setText(pane.words)
         self.find.blockSignals(False)
@@ -743,12 +841,101 @@ class Window(QWidget):
         if self.tabs.count() == 1:
             self.close()
             return
-        pane = self.tabs.tabData(i)
-        pane.token += 1
+        holder = self.tabs.tabData(i)
+        for pane in holder.panes:
+            pane.token += 1
+        self.closed = [*self.closed, (i, [(p.path, p.back[-50:], p.fwd[-50:]) for p in holder.panes])][-20:]
         self.tabs.removeTab(i)
-        self.stack.removeWidget(pane)
-        pane.deleteLater()
+        self.stack.removeWidget(holder)
+        holder.deleteLater()
         self.tab_changed(self.tabs.currentIndex())
+
+    def reopen_tab(self):
+        while self.closed:
+            i, was = self.closed.pop()
+            was = [x for x in was if self.there(x[0])]
+            if was:
+                for pane, (_, back, fwd) in zip(self.new_tab(*(x[0] for x in was), at=min(i, self.tabs.count())), was):
+                    pane.back[:], pane.fwd[:] = back, fwd
+                return self.show_where()
+        self.toast.say("There is no closed tab to bring back.")
+
+    def close_others(self, i):
+        keep = self.tabs.tabData(i)
+        for n in range(self.tabs.count() - 1, -1, -1):
+            if self.tabs.tabData(n) is not keep:
+                self.close_tab(n)
+
+    def tab_menu(self, i, at):
+        menu, holder = QMenu(self), self.tabs.tabData(i)
+        self.add(menu, "Duplicate tab", lambda: self.new_tab(*(p.path for p in holder.panes)))
+        self.add(menu, "Close tab", lambda: self.close_tab(i), "Ctrl+W")
+        self.add(menu, "Close other tabs", lambda: self.close_others(i), "", self.tabs.count() > 1)
+        menu.addSeparator()
+        self.add(menu, "Reopen closed tab", self.reopen_tab, "Ctrl+Shift+T", bool(self.closed))
+        menu.exec(at)
+
+    def open_tabs(self):
+        return [[p.path for p in self.tabs.tabData(i).panes] for i in range(self.tabs.count())]
+
+    def keep_tabs(self):
+        """Written down as they change, in case the computer is switched off. Other windows' settings are left alone."""
+        s = core.Settings()
+        s.set(tabs=self.open_tabs(), tab=self.tabs.currentIndex())
+
+    def start_tabs(self):
+        """The tabs from last time, if that was asked for and any are still there."""
+        if self.settings["start"] != "tabs" or root.active:
+            return False
+        at = self.settings["tab"]
+        go = None
+        for n, paths in enumerate(self.settings["tabs"][:40]):
+            paths = [p for p in paths if isinstance(p, str) and self.there(p)][:2] if isinstance(paths, list) else []
+            if paths:
+                self.new_tab(*paths)
+                if n <= at:
+                    go = self.tabs.currentIndex()
+        if self.tabs.count():
+            self.tabs.setCurrentIndex(go or 0)
+        return bool(self.tabs.count())
+
+    # ---------------------------------------------------------------- two folders side by side
+    def toggle_sides(self):
+        if len(self.holder().panes) > 1:
+            self.close_side(self.holder().other(self.pane()))
+        else:
+            self.open_side(self.pane().path)
+
+    def open_side(self, path):
+        """Shows a folder on the other side, adding that side if there is only one."""
+        holder, other = self.holder(), self.holder().other(self.pane())
+        if other:
+            self.use(other)
+            return self.go(path)
+        pane = Pane(self, path)
+        holder.put(pane)
+        pane.show_place()
+        self.use(pane)
+
+    def close_side(self, pane):
+        holder = self.holder()
+        if pane not in holder.panes or len(holder.panes) < 2:
+            return
+        pane.token += 1
+        holder.drop(pane)
+        self.use(holder.active)
+
+    def other_side(self):
+        other = self.holder().other(self.pane())
+        if other:
+            self.use(other)
+
+    def touched(self, who):
+        """A click or a key somewhere in the window: the side it happened in becomes the one in use."""
+        while who and not isinstance(who, Half):
+            who = who.parentWidget()
+        if who and who.pane is not self.current and self.holder() and who.pane in self.holder().panes:
+            self.use(who.pane)
 
     def folder_look(self, path):
         if path in core.SPECIAL:
@@ -765,10 +952,12 @@ class Window(QWidget):
     def name_tab(self, pane):
         i = self.tab_of(pane)
         if i >= 0:
-            name = core.place_name(pane.path, self.drives, self.settings["letters"])
+            holder = self.tabs.tabData(i)
+            holder.mark()
+            name = "  |  ".join(core.place_name(p.path, self.drives, self.settings["letters"]) for p in holder.panes)
             self.tabs.setTabText(i, name.replace("&", "&&").replace("\n", " "))
-            self.tabs.setTabIcon(i, icons.icon(*self.folder_look(pane.path)))
-            self.tabs.setTabToolTip(i, "" if pane.path in core.SPECIAL else pane.path)
+            self.tabs.setTabIcon(i, icons.icon(*self.folder_look(holder.active.path)))
+            self.tabs.setTabToolTip(i, "\n".join(p.path for p in holder.panes if p.path not in core.SPECIAL))
 
     def show_where(self):
         pane, s = self.pane(), self.settings
@@ -782,6 +971,8 @@ class Window(QWidget):
         self.b_up.setEnabled(core.parent(pane.path, self.drives) is not None)
         self.side.mark()
         self.selection_changed(pane)
+        if s["start"] == "tabs" and not root.active:
+            self.tab_timer.start()
 
     def place_changed(self, pane):
         if pane is self.pane():
@@ -924,7 +1115,7 @@ class Window(QWidget):
         some = bool(chosen)
         for b in (self.b_cut, self.b_copy, self.b_delete):
             b.setEnabled(some)
-        self.b_rename.setEnabled(len(chosen) == 1)
+        self.b_rename.setEnabled(some)
         self.b_paste.setEnabled(self.can_write() and bool(paths_in(QApplication.clipboard().mimeData())))
         self.b_new.setEnabled(self.can_write())
         self.b_color.setEnabled(any(e.folder for e in chosen))
@@ -960,7 +1151,7 @@ class Window(QWidget):
                 self.toast.say(f"“{e.name}” points to something that's no longer there.")
             elif not e.folder and not self.open_file(e.path):
                 self.toast.say(f"No app is set up to open “{e.name}”. Try right-click, Open with.")
-        if len(folders) == 1 and (here or not self.settings["new_tabs"]):
+        if len(folders) == 1 and (here or not self.settings["new_tabs"] or len(self.holder().panes) > 1):
             self.go(folders[0].path)
         else:
             for e in folders:
@@ -1039,6 +1230,11 @@ class Window(QWidget):
         self.add(menu, "Options", lambda: Options(self).exec())
         menu.addSeparator()
         self.add(menu, "New window", lambda: open_window(pane.path), "Ctrl+N")
+        self.add(menu, "Reopen closed tab", self.reopen_tab, "Ctrl+Shift+T", bool(self.closed))
+        menu.addSeparator()
+        if not root.active:
+            self.add(menu, "Open terminal here", self.terminal_here, "Shift+F4", pane.real())
+        self.add(menu, "What's using space…", lambda: self.space_in(pane.path if pane.real() else "/"))
         if not root.active:
             self.add(menu, "Connect to a shared folder…", self.connect_to)
         menu.addSeparator()
@@ -1086,6 +1282,9 @@ class Window(QWidget):
             add("Invert selection", self.invert, "Ctrl+Shift+A")
             if pane.real():
                 menu.addSeparator()
+                if not root.active:
+                    add("Open terminal here", self.terminal_here, "Shift+F4")
+                add("What's using space…", lambda: self.space_in(pane.path))
                 if self.rootable(pane.path):
                     add("Open this folder as root", lambda: self.open_as_root(pane.path, True))
                 add("Properties", lambda: Properties(self, [self.entry_here()]).exec(), "Alt+Enter")
@@ -1094,11 +1293,14 @@ class Window(QWidget):
         one = chosen[0] if len(chosen) == 1 else None
         add("Open", lambda: self.open_entries(chosen), "Enter")
         if one and one.folder:
-            if self.settings["new_tabs"]:
+            if self.settings["new_tabs"] and not self.holder().other(pane):
                 add("Open in this tab", lambda: self.open_entries(chosen, True))
             else:
                 add("Open in new tab", lambda: self.new_tab(one.path))
             add("Open in new window", lambda: open_window(one.path))
+            add("Open side by side", lambda: self.open_side(one.path))
+            if not root.active:
+                add("Open terminal here", lambda: self.terminal_here(one.path))
         if self.packed(chosen):
             add("Extract here", self.extract_here)
             add("Extract to…", self.extract_to)
@@ -1115,10 +1317,15 @@ class Window(QWidget):
         if one and one.folder:
             add("Paste into this folder", lambda: self.paste(one.path),
                 on=bool(paths_in(QApplication.clipboard().mimeData())))
+        other = self.holder().other(pane)
+        if other and other.real() and not other.words and not other.blocked:
+            paths = [e.path for e in chosen]
+            add("Copy to the other side", lambda: self.transfer(paths, other.path, False))
+            add("Move to the other side", lambda: self.transfer(paths, other.path, True))
         add("Compress to ZIP", self.compress)
         add("Compress to ZIP with a password…", lambda: self.compress(True))
         menu.addSeparator()
-        add("Rename", self.rename, "F2", one is not None)
+        add("Rename" if one else "Rename them all…", self.rename, "F2")
         add("Move to Trash", self.delete, "Delete")
         folders = [e for e in chosen if e.folder]
         if folders:
@@ -1135,6 +1342,7 @@ class Window(QWidget):
             menu.addSeparator()
             add("Use as background", lambda: self.use_background(one.path))
         if one and one.folder:
+            add("What's using space…", lambda: self.space_in(one.path))
             add("Unpin from sidebar" if one.path in self.settings["pins"] else "Pin to sidebar", lambda: self.pin(one.path))
         menu.addSeparator()
         add("Properties", self.properties, "Alt+Enter")
@@ -1167,6 +1375,30 @@ class Window(QWidget):
         if likely:
             menu.addSeparator()
         self.add(menu, "Find another app…", lambda: self.pick_app(paths))
+        if likely and self.kind_words(paths[0]):
+            always = self.submenu(menu, "Always open with")
+            for a in likely:
+                always.addAction(icons.app_icon(a.icon, self.colors["ink"]), a.name.replace("&", "&&"), lambda a=a: self.always_use(a, paths[0]))
+
+    @staticmethod
+    def kind_words(path):
+        """What this kind of file is called, or "" if it isn't one that can be given a program for good."""
+        from PyQt6.QtCore import QMimeDatabase
+        mime = QMimeDatabase().mimeTypeForFile(path)
+        return "" if root.active or mime.name() in ("application/octet-stream", "application/x-zerosize") or mime.name().startswith("inode/") else \
+            mime.comment() or mime.name()
+
+    def always_use(self, app, path):
+        kind, words = self.likely_apps(path)[0], self.kind_words(path)
+
+        def done(took):
+            if took:
+                self.toast.say(f"{app.name} now opens every file of this kind: {words}")
+                background(core.apps, lambda found: setattr(self, "apps", found))
+            else:
+                self.trouble(f"Your desktop didn't accept {app.name} for this kind of file ({words}). You can still set it in your system's settings, "
+                             "under default applications.")
+        background(lambda: core.always(app, kind), done, lambda _: done(False))
 
     def pick_app(self, paths):
         kind, likely = self.likely_apps(paths[0])
@@ -1175,6 +1407,8 @@ class Window(QWidget):
             before = self.settings["opened_with"]
             old = before.get(kind) if isinstance(before.get(kind), list) else []
             self.settings.set(opened_with={**before, kind: [box.picked.key, *(k for k in old if k != box.picked.key)][:4]})
+        if box.picked and box.always.isChecked():
+            self.always_use(box.picked, paths[0])
 
     def start_app(self, app, paths):
         if root.active:
@@ -1189,6 +1423,36 @@ class Window(QWidget):
             return True
         except (OSError, ValueError):
             self.trouble(f"“{app.name}” couldn't be started.")
+
+    # ---------------------------------------------------------------- terminal, and what takes up room
+    def terminal_here(self, folder=""):
+        folder = folder or self.pane().path
+        if root.active:
+            return
+        if folder in core.SPECIAL:
+            return self.toast.say("Open a folder first.")
+        try:
+            core.open_terminal(folder)
+        except OSError:
+            self.trouble("The terminal couldn't be opened in this folder." if core.terminal() else "No terminal program was found on this computer.")
+
+    def space_in(self, path):
+        for box in self.spaces:
+            if box.top == path:
+                box.raise_()
+                return box.activateWindow()
+        SpaceWindow(self, path).show()
+
+    def show_item(self, path):
+        """Goes to the folder something is in, and selects it."""
+        folder, pane = os.path.dirname(path), self.pane()
+        if folder == pane.path and not pane.words:
+            pane.select([path])
+        else:
+            self.go(folder, path)
+        self.activateWindow()
+        if os.path.basename(path).startswith(".") and not self.settings["hidden"]:
+            self.toast.say("It's hidden. Press Ctrl+H to show hidden files.")
 
     # ---------------------------------------------------------------- root
     def rootable(self, path):
@@ -1317,7 +1581,7 @@ class Window(QWidget):
             big = self.backdrop.scaled(want, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
             cut = big.copy((big.width() - want.width()) // 2, (big.height() - want.height()) // 2, want.width(), want.height())
             cut.setDevicePixelRatio(ratio)
-            self.backdrop_ready = {key: cut}
+            self.backdrop_ready = {**dict([*self.backdrop_ready.items()][-1:]), key: cut}      # two, for side by side
         return self.backdrop_ready[key]
 
     def set_picture(self, name, strength):
@@ -1400,11 +1664,12 @@ class Window(QWidget):
         """Where a new window opens. Falls back to Home if that place isn't there now."""
         s = self.settings
         path = {"pc": core.PC, "net": core.NET, "last": s["last"], "folder": s["start_folder"]}.get(s["start"], core.HOME)
-        if path in core.SPECIAL:
-            return path
+        return path if self.there(path) else core.HOME
+
+    @staticmethod
+    def there(path):
         top = ops.share_of(path)
-        there = any(x.path == top for x in network.connected()) if top else os.path.isdir(path)
-        return path if path and there else core.HOME
+        return path in core.SPECIAL or bool(path) and (any(x.path == top for x in network.connected()) if top else os.path.isdir(path))
 
     def apply_options(self, new, look_daily):
         choices = updates.load()
@@ -1488,7 +1753,8 @@ class Window(QWidget):
 
     def columns_changed(self, pane):
         if pane is self.pane():
-            self.settings["columns"] = [pane.details.columnWidth(n) or 260 for n in range(5)]
+            was = self.settings["columns"] if len(self.settings["columns"]) == 5 else [330, 165, 135, 85, 260]
+            self.settings["columns"] = [pane.details.columnWidth(n) or was[n] for n in range(5)]
 
     def pin(self, path):
         pins = self.settings["pins"]
@@ -1732,7 +1998,11 @@ class Window(QWidget):
 
     def rename(self):
         pane, chosen = self.pane(), self.pane().selected()
-        if len(chosen) == 1 and pane.path != core.TRASH:
+        if pane.path == core.TRASH:
+            return
+        if len(chosen) > 1:
+            return self.rename_many(chosen)
+        if chosen:
             pane.view().setFocus()
             pane.view().edit(pane.model.index(pane.model.where[chosen[0].path], 0))
 
@@ -1747,16 +2017,49 @@ class Window(QWidget):
             QTimer.singleShot(0, lambda: self.trouble(why))
             return
         self.steps.append(undo)
-        s = self.settings
-        s["pins"][:] = [new + p[len(e.path):] if p == e.path or p.startswith(e.path + "/") else p for p in s["pins"]]
-        for kept in (s["colors"], s["icons"]):
-            for p in [p for p in kept if p == e.path or p.startswith(e.path + "/")]:
-                kept[new + p[len(e.path):]] = kept.pop(p)
-        s.save()
+        self.follow({e.path: new})
         pane = self.pane()
         pane.want = [new]
         QTimer.singleShot(0, lambda: pane.search(pane.words) if pane.words else pane.load(True))
         QTimer.singleShot(0, self.side.rebuild)
+
+    def follow(self, moved):
+        """Pins and colors go along with folders that got a new name. moved: {old path: new path}."""
+        s = self.settings
+
+        def now(p):
+            up = p
+            while len(up) > 1:
+                if up in moved:
+                    return moved[up] + p[len(up):]
+                up = os.path.dirname(up)
+            return p
+        s["pins"][:] = [now(p) for p in s["pins"]]
+        for kept in (s["colors"], s["icons"]):
+            new = {now(p): v for p, v in kept.items()}
+            kept.clear()
+            kept.update(new)
+        s.save()
+
+    def rename_many(self, chosen):
+        box, pane = RenameMany(self, chosen), self.pane()
+        if not box.exec():
+            return
+        paths, names = box.paths, box.result_names
+
+        def work(job):
+            try:
+                ops.rename_many(job, paths, names)
+            except ops.Cancelled:
+                pass
+
+        def after(job):
+            if job.made:
+                self.follow(dict(zip(paths, job.made)))
+                self.side.rebuild()
+                if pane.words:
+                    pane.search(pane.words)
+        self.run_job("Renaming", work, lambda job: f"Renamed {core.count_text(sum(p != q for p, q in zip(paths, job.made)))}", after=after)
 
     def delete(self):
         chosen = self.pane().selected()
@@ -1766,9 +2069,9 @@ class Window(QWidget):
         elif chosen:
             self.to_trash([e.path for e in chosen])
 
-    def to_trash(self, paths):
+    def to_trash(self, paths, after=None):
         self.run_job("Moving to the Trash", lambda job: job.trash_all(paths),
-                     lambda job: f"Moved {self.named(paths)} to the Trash", False)
+                     lambda job: f"Moved {self.named(paths)} to the Trash", False, after=after)
         if self.pane().words:
             pane, gone = self.pane(), set(paths)
             QTimer.singleShot(600, lambda: pane.words and pane.model.fill(
@@ -1867,8 +2170,8 @@ class Window(QWidget):
         if any(w.runner.job or w.runner.queue for w in windows):
             self.toast.say("Files are still being copied. The new version starts the next time you open SMC Explorer.")
             return
-        here = self.pane().path
-        for w in list(windows):
+        here = "" if self.settings["start"] == "tabs" else self.pane().path
+        for w in [w for w in windows if w is not self] + [self]:
             w.close()
         subprocess.Popen(["/usr/bin/smcexplorer"] + ([here] if os.path.isabs(here) and os.path.isdir(here) else []),
                          stdin=subprocess.DEVNULL, start_new_session=True, cwd="/")
@@ -1959,10 +2262,15 @@ class App(QApplication):
 
     def notify(self, who, event):
         try:
-            if event.type() in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress) and isinstance(who, QWidget):
+            kind = event.type()
+            if kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress) and isinstance(who, QWidget):
                 window = who.window()
                 if isinstance(window, Window) and window.edge_event(event):
                     return True
+            if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and isinstance(who, QWidget):
+                window = who.window()
+                if isinstance(window, Window):
+                    window.touched(who)
         except RuntimeError:
             pass
         return super().notify(who, event)
