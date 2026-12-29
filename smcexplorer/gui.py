@@ -9,13 +9,13 @@ from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QFileSystemWatcher, QItemSelection, QItemSelectionModel, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon, QKeySequence
-from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu,
+from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMenu,
                              QMessageBox, QProgressBar, QPushButton, QSplitter, QStackedWidget, QTabBar, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import __version__, archives, core, icons, ops, style, updates
-from .files import ENTRY, SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
-from .parts import Address, Computer, Dialog, Preview, Properties, Runner, Side, Toast, choose_icon, label, row, swatches
+from . import __version__, archives, core, icons, network, ops, style, updates
+from .files import SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
+from .parts import Address, Computer, Connect, Dialog, Network, Options, Preview, Properties, Runner, Side, Toast, choose_icon, label, row, swatches
 
 WEBSITE = "https://sclarady.github.io/smcexplorer/"
 GUIDE = "SMC-Explorer-User-Guide.pdf"
@@ -59,7 +59,7 @@ class Pane(QStackedWidget):
             self.details.setColumnWidth(n, w)
         head.sectionClicked.connect(self.sort_by)
         head.sectionResized.connect(lambda *_: app.columns_changed(self))
-        self.computer = Computer(app)
+        self.computer, self.network = Computer(app), Network(app)
         self.note = QWidget()
         self.note.setObjectName("page")
         self.note_words = label("", "dim", True)
@@ -76,7 +76,7 @@ class Pane(QStackedWidget):
         box.addStretch(2)
         self.note.setAcceptDrops(True)
         self.note.installEventFilter(self)
-        for w in (self.details, self.icons, self.computer, self.note):
+        for w in (self.details, self.icons, self.computer, self.network, self.note):
             self.addWidget(w)
         self.watch = QFileSystemWatcher(self)
         self.watch.directoryChanged.connect(lambda _: self.soon.start())
@@ -148,14 +148,18 @@ class Pane(QStackedWidget):
         self.token += 1
         token, path, settings = self.token, self.path, self.app.settings
         if path == core.PC:
-            self.computer.rebuild()
-            self.setCurrentWidget(self.computer)
-            return self.app.place_changed(self)
+            known = list(self.app.drives)
+
+            def show(spaces):
+                if token == self.token:
+                    self.computer.rebuild(spaces)
+                    self.setCurrentWidget(self.computer)
+                    self.app.place_changed(self)
+            background(lambda: {d.mount: d.space() for d in known if d.mount}, show, lambda _: show({}))
+            return
         if path == core.NET:
-            shared = [d for d in self.app.drives if d.network]
-            self.say_empty("Browsing for shared computers isn't in this version yet. " + (
-                "Network folders that are already connected are listed under This PC." if shared else
-                "Network folders you connect with another app will show up under This PC."))
+            self.network.rebuild()
+            self.setCurrentWidget(self.network)
             return self.app.place_changed(self)
 
         def look():
@@ -335,7 +339,7 @@ class Window(QWidget):
         size = self.settings["geometry"].split("x")
         self.resize(*(max(620, min(5000, int(x))) if i == 0 else max(420, min(4000, int(x))) for i, x in enumerate(size))
                     if len(size) == 2 and all(x.isdigit() for x in size) else (1180, 740))
-        self.new_tab(path or core.HOME)
+        self.new_tab(path or self.start_place())
         if select:
             self.pane().want = [select]
         self.mounted = None
@@ -370,7 +374,8 @@ class Window(QWidget):
         self.tabs.setIconSize(QSize(20, 20))
         self.tabs.currentChanged.connect(self.tab_changed)
         self.tabs.tabCloseRequested.connect(self.close_tab)
-        self.plus = self.tool("plus", "New tab (Ctrl+T)", lambda: self.new_tab(core.HOME), size=16)
+        self.plus = self.tool("plus", "New tab (Ctrl+T)", lambda: self.new_tab(
+            core.HOME if self.settings["start"] == "last" else self.start_place()), size=16)
         self.win = [self.tool("min", "Minimize", self.showMinimized, size=16),
                     self.tool("max", "Maximize", self.toggle_max, size=16), self.tool("x", "Close", self.close, size=16)]
         line = row(self.tux, self.tabs, self.plus, None, gap=4, margins=(12, 6, 0, 0))
@@ -498,7 +503,8 @@ class Window(QWidget):
                           ("F3", self.find.setFocus), ("Ctrl+N", lambda: open_window(self.pane().path)),
                           ("Ctrl+Shift+N", self.make_folder), ("Ctrl+X", lambda: self.clip(True)),
                           ("Ctrl+C", lambda: self.clip(False)), ("Ctrl+V", self.paste), ("Ctrl+Z", self.undo),
-                          ("Ctrl+A", lambda: self.pane().view().selectAll()), ("F2", self.rename), ("Delete", self.delete),
+                          ("Ctrl+A", lambda: self.pane().view().selectAll()),
+                          ("Ctrl+Shift+A", self.invert), ("F2", self.rename), ("Delete", self.delete),
                           ("Ctrl+H", lambda: self.flip("hidden")), ("Alt+P", self.toggle_preview),
                           ("Alt+Return", self.properties), ("F1", self.open_guide)):
             action = QAction(self)
@@ -621,6 +627,7 @@ class Window(QWidget):
                 self.runner.ended.connect(lambda *_: self.close())
                 event.ignore()
                 return
+        self.settings["last"] = self.pane().path
         if not self.isMaximized():
             self.settings["geometry"] = f"{self.width()}x{self.height()}"
         self.settings.save()
@@ -830,9 +837,10 @@ class Window(QWidget):
             self.drives = drives
             self.side.rebuild()
             for pane in self.panes():
-                if pane.path == core.PC:
+                top = ops.share_of(pane.path)
+                if pane.path in (core.PC, core.NET):
                     pane.load()
-                elif pane.real() and not os.path.isdir(pane.path):
+                elif top and all(d.mount != top for d in drives) or not top and pane.real() and not os.path.isdir(pane.path):
                     pane.reload()
                 self.name_tab(pane)
             self.show_where()
@@ -851,14 +859,7 @@ class Window(QWidget):
     def eject(self, drive):
         if self.runner.job:
             return self.toast.say("Wait until the files have finished copying, then try again.")
-        for pane in self.panes():               # so we aren't the one keeping it busy
-            if pane.path == drive.mount or pane.path.startswith(drive.mount + "/"):
-                pane.path = core.PC
-                pane.back.clear()
-                pane.fwd.clear()
-                pane.show_place()
-                self.name_tab(pane)
-        self.show_where()
+        self.leave(drive.mount, core.PC)
         self.toast.say(f"Finishing with {drive.name}…")
         background(lambda: core.eject(drive.device), lambda _: self.toast.say(f"You can unplug {drive.name} now."),
                    lambda e: (self.toast.hide(), self.trouble(str(e))))
@@ -897,7 +898,7 @@ class Window(QWidget):
         if self.preview.isVisible() or self.settings["preview"]:
             self.preview.show_items(chosen)
 
-    def open_entries(self, chosen):
+    def open_entries(self, chosen, here=False):
         if len(chosen) > 12:
             answer = QMessageBox.question(self, "Open many", f"Open all {len(chosen)} items at once?")
             if answer != QMessageBox.StandardButton.Yes:
@@ -910,7 +911,7 @@ class Window(QWidget):
                 self.toast.say(f"“{e.name}” points to something that's no longer there.")
             elif not e.folder and not QDesktopServices.openUrl(QUrl.fromLocalFile(e.path)):
                 self.toast.say(f"No app is set up to open “{e.name}”. Try right-click, Open with.")
-        if len(folders) == 1:
+        if len(folders) == 1 and (here or not self.settings["new_tabs"]):
             self.go(folders[0].path)
         else:
             for e in folders:
@@ -970,18 +971,22 @@ class Window(QWidget):
         self.add(menu, "Drive letters", lambda: self.flip("letters"), tick=s["letters"])
 
     def fill_more(self, menu):
-        s = self.settings
+        pane = self.pane()
+        listed = pane.currentWidget() in (pane.details, pane.icons)
         self.add(menu, "Undo", self.undo, "Ctrl+Z", bool(self.steps))
-        self.add(menu, "Select all", lambda: self.pane().view().selectAll(), "Ctrl+A")
-        self.add(menu, "New window", lambda: open_window(self.pane().path), "Ctrl+N")
         menu.addSeparator()
-        for key, words in (("light", "Light theme"), ("dark", "Dark theme"), ("system", "Match the system theme")):
-            self.add(menu, words, lambda k=key: self.set_theme(k), tick=s["theme"] == key)
-        self.add(menu, "Standard window title bar", self.toggle_frame, tick=s["frame"])
+        self.add(menu, "Select all", lambda: pane.view().selectAll(), "Ctrl+A", listed)
+        self.add(menu, "Select none", lambda: pane.view().clearSelection(), "", bool(pane.selected()))
+        self.add(menu, "Invert selection", self.invert, "Ctrl+Shift+A", listed)
+        menu.addSeparator()
+        self.add(menu, "Properties", self.properties, "Alt+Enter", bool(pane.selected()) or pane.real())
+        self.add(menu, "Options", lambda: Options(self).exec())
+        menu.addSeparator()
+        self.add(menu, "New window", lambda: open_window(pane.path), "Ctrl+N")
+        self.add(menu, "Connect to a shared folder…", self.connect_to)
         menu.addSeparator()
         self.add(menu, "User guide (PDF)", self.open_guide, "F1")
         self.add(menu, "Check for updates", lambda: self.about(True))
-        self.add(menu, "Tell me about new versions", self.toggle_updates, tick=updates.load()["check"])
         self.add(menu, "About SMC Explorer", self.about)
 
     def color_menu(self):
@@ -1020,6 +1025,7 @@ class Window(QWidget):
             self.fill_sort(sort)
             add("Refresh", self.refresh, "F5")
             add("Select all", pane.view().selectAll, "Ctrl+A")
+            add("Invert selection", self.invert, "Ctrl+Shift+A")
             if pane.real():
                 menu.addSeparator()
                 add("Properties", lambda: Properties(self, [self.entry_here()]).exec(), "Alt+Enter")
@@ -1028,7 +1034,10 @@ class Window(QWidget):
         one = chosen[0] if len(chosen) == 1 else None
         add("Open", lambda: self.open_entries(chosen), "Enter")
         if one and one.folder:
-            add("Open in new tab", lambda: self.new_tab(one.path))
+            if self.settings["new_tabs"]:
+                add("Open in this tab", lambda: self.open_entries(chosen, True))
+            else:
+                add("Open in new tab", lambda: self.new_tab(one.path))
             add("Open in new window", lambda: open_window(one.path))
         if self.packed(chosen):
             add("Extract here", self.extract_here)
@@ -1091,7 +1100,107 @@ class Window(QWidget):
         if ok and name:
             core.run_with(names[name], paths)
 
+    # ---------------------------------------------------------------- shared folders
+    def connect_to(self, url="", user="", ask_now=""):
+        box = Connect(self, url, user, ask_now)
+        if box.exec() and box.path:
+            self.mounted = None
+            self.check_drives()
+            self.go(box.path)
+
+    def saved_path(self, n):
+        """Where a saved network folder is, if it's connected."""
+        return network._where(n["url"], n["user"], True)
+
+    def save_network(self, url, user):
+        kept = [n for n in self.settings["network"] if (n["url"].lower(), n["user"]) != (url.lower(), user)]
+        self.settings.set(network=[*kept, {"name": network.title(url), "url": url, "user": user}])
+
+    def forget_saved(self, n):
+        self.settings.set(network=[x for x in self.settings["network"] if x != n])
+        background(lambda: network.forget(n["url"], n["user"]))
+        self.pane().load()
+
+    def connect_saved(self, n):
+        self.toast.say(f"Connecting to {n['name']}…")
+
+        def opened(path):
+            self.toast.hide()
+            self.mounted = None
+            self.check_drives()
+            self.go(path)
+
+        def failed(e):
+            self.toast.hide()
+            if isinstance(e, network.NeedLogin):
+                self.connect_to(n["url"], n["user"], "The saved password wasn't accepted." if e.wrong else
+                                "This computer wants a user name and password.")
+            elif isinstance(e, network.NeedTrust):
+                self.connect_to(network.with_user(n["url"], n["user"]))
+            else:
+                self.trouble(ops.explain(e))
+        background(lambda: network.connect(n["url"], n["user"], network.recall(n["url"], n["user"]) if n["user"] else ""),
+                   opened, failed)
+
+    def disconnect_from(self, drive):
+        if self.runner.job:
+            return self.toast.say("Wait until the files have finished, then try again.")
+        share = next((s for s in network.connected() if s.path == drive.mount), None)
+        if not share:
+            return
+        self.leave(drive.mount, core.NET)
+        background(lambda: network.disconnect(share), lambda _: (self.toast.say(f"Disconnected from {drive.name}"),
+                                                                 setattr(self, "mounted", None), self.check_drives()),
+                   lambda e: self.trouble(ops.explain(e)))
+
     # ---------------------------------------------------------------- settings
+    def start_place(self):
+        """Where a new window opens. Falls back to Home if that place isn't there now."""
+        s = self.settings
+        path = {"pc": core.PC, "net": core.NET, "last": s["last"], "folder": s["start_folder"]}.get(s["start"], core.HOME)
+        if path in core.SPECIAL:
+            return path
+        top = ops.share_of(path)
+        there = any(x.path == top for x in network.connected()) if top else os.path.isdir(path)
+        return path if path and there else core.HOME
+
+    def apply_options(self, new, look_daily):
+        choices = updates.load()
+        if choices["check"] != look_daily:
+            choices["check"] = look_daily
+            updates.save(choices)
+        for w in windows if self in windows else [self]:
+            s = w.settings
+            for key in ("hidden", "extensions", "letters"):
+                if s[key] != new[key]:
+                    w.flip(key)
+            if s["preview"] != new["preview"]:
+                w.toggle_preview()
+            if s["frame"] != new["frame"]:
+                w.toggle_frame()
+            if s["theme"] != new["theme"]:
+                s["theme"] = new["theme"]
+                w.restyle()
+            s.update(new)
+            s.save()
+
+    def invert(self):
+        pane = self.pane()
+        if pane.model.rows and pane.currentWidget() in (pane.details, pane.icons):
+            every = QItemSelection(pane.model.index(0, 0), pane.model.index(len(pane.model.rows) - 1, 4))
+            pane.details.selectionModel().select(every, QItemSelectionModel.SelectionFlag.Toggle)
+
+    def leave(self, mount, place):
+        """Move every tab out of a drive that is about to go, so this app isn't what keeps it busy."""
+        for pane in self.panes():
+            pane.back[:] = [p for p in pane.back if p != mount and not p.startswith(mount + "/")]
+            pane.fwd[:] = [p for p in pane.fwd if p != mount and not p.startswith(mount + "/")]
+            if pane.path == mount or pane.path.startswith(mount + "/"):
+                pane.path = place
+                pane.show_place()
+                self.name_tab(pane)
+        self.show_where()
+
     def set_view(self, view):
         self.settings.set(view=view)
         keep = [e.path for e in self.pane().selected()]
@@ -1119,10 +1228,8 @@ class Window(QWidget):
             self.selection_changed(self.pane())
 
     def set_theme(self, theme):
-        self.settings.set(theme=theme)
-        for w in windows:
-            w.settings["theme"] = theme
-            w.restyle()
+        self.apply_options({**{k: self.settings[k] for k in ("hidden", "extensions", "letters", "preview", "frame")},
+                            "theme": theme}, updates.load()["check"])
 
     def toggle_frame(self):
         self.settings.set(frame=not self.settings["frame"])
@@ -1387,7 +1494,8 @@ class Window(QWidget):
         try:
             new, undo = ops.rename(e.path, name)
         except OSError as error:
-            QTimer.singleShot(0, lambda: self.trouble(ops.explain(error, name)))
+            why = ops.explain(error, name)
+            QTimer.singleShot(0, lambda: self.trouble(why))
             return
         self.steps.append(undo)
         s = self.settings
@@ -1503,11 +1611,6 @@ class Window(QWidget):
         choices["skip"] = self.update_version
         updates.save(choices)
         self.update_bar.hide()
-
-    def toggle_updates(self):
-        choices = updates.load()
-        choices["check"] = not choices["check"]
-        updates.save(choices)
 
     def open_guide(self):
         """The guide installed with the app, or the online copy if it's missing."""

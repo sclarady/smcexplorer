@@ -118,6 +118,32 @@ points("Works with ZIP, 7z, RAR, ISO, CAB, and Linux archives such as tar.gz, ta
 p("Double-clicking an archive still opens it in your usual app.")
 story.append(PageBreak())
 
+p("Shared folders on your network", h1)
+p("Choose <b>Network</b> on the left. Computers that announce themselves appear after a few seconds. Click one to see what it "
+  "shares, pick a folder and press <b>Connect</b>. If it needs a name and password, you'll be asked for them.")
+picture("network.png", 5.6, "Connected and saved folders also appear on this page.")
+p("If a computer isn't listed", h2)
+points("Press <b>Connect to a shared folder</b> and type its address, such as <b>\\\\computer\\folder</b>. Its number, such as "
+       "<b>\\\\192.168.1.20\\folder</b>, works too.",
+       "On a Windows PC, the network should be set to <b>Private</b>, with <b>File and printer sharing</b> turned on. Use the name and "
+       "password of an account on that PC. A Windows PIN won't work.",
+       "For a Linux computer or a Raspberry Pi with SSH, type <b>sftp://name@computer</b>.")
+p("Good to know", h2)
+points("Tick <b>Remember this password</b> to store it in your system's wallet, not in SMC Explorer.",
+       "Right-click a connected folder and choose <b>Disconnect</b> when you're done.",
+       "Deleted files go to a hidden folder on the shared folder itself, so you can restore them from the Trash. They take up space there "
+       "until you empty the Trash.")
+story.append(PageBreak())
+
+p("Options", h1)
+p("Choose <b>Options</b> in the <b>…</b> menu.")
+points("<b>Open SMC Explorer to</b> sets where a new window starts: Home, This PC, Network, the last folder you were in, or a folder you "
+       "choose. If that place isn't there, it opens to Home.",
+       "<b>Open each folder in a new tab</b> makes double-clicking a folder open a new tab. To stay in the same tab once, right-click the "
+       "folder and choose <b>Open in this tab</b>.")
+picture("options.png", 3.6, "The … menu also has Select all, Select none, Invert selection and Properties.")
+story.append(PageBreak())
+
 p("Make it yours", h1)
 p("Folder colors", h2)
 p("Click a folder, then pick a color in the preview on the right, or press <b>Folder color</b>. You can select several folders "
@@ -131,24 +157,23 @@ picture("chooser.png", 4.3, "Symbols use the folder's color. Picking a new color
 story.append(PageBreak())
 p("Views and themes", h2)
 p("The <b>View</b> menu has eight ways to show files. It also turns hidden files, file name extensions and drive letters on or "
-  "off. The <b>…</b> menu has the light and dark themes.")
+  "off. The light and dark themes are in <b>Options</b>.")
 picture("dark-icons.png", 5.9, "Large icons in the dark theme.")
-p("If the window won't resize or move the way you're used to, choose <b>Standard window title bar</b> in the <b>…</b> menu.")
+p("If the window won't resize or move the way you're used to, tick <b>Standard window title bar</b> in <b>Options</b>.")
 p("Not in this version", h2)
-points("Browsing the network for other computers. Network folders connected by another app do show up under This PC.",
-       "Opening folders that need administrator rights.")
+points("Opening folders that need administrator rights.", "Making ZIP files with a password.")
 story.append(PageBreak())
 
 p("Keyboard shortcuts", h1)
 table([["Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut, paste"], ["Ctrl+Z", "Undo"], ["Delete", "Move to Trash"], ["F2", "Rename"],
-       ["Ctrl+Shift+N", "New folder"], ["Ctrl+A", "Select all"], ["Alt+Left, Alt+Right, Alt+Up", "Back, forward, up one folder"],
+       ["Ctrl+Shift+N", "New folder"], ["Ctrl+A, Ctrl+Shift+A", "Select all, invert selection"], ["Alt+Left, Alt+Right, Alt+Up", "Back, forward, up one folder"],
        ["Ctrl+T, Ctrl+W, Ctrl+Tab", "New tab, close tab, next tab"], ["Ctrl+N", "New window"], ["Ctrl+L", "Type an address"],
        ["Ctrl+F", "Search"], ["Ctrl+H", "Show or hide hidden files"], ["Alt+P", "Show or hide the preview"],
        ["Alt+Enter", "Properties"], ["F5, F1", "Refresh, this guide"]], [2.8, 4.0])
 p("Updates", h1)
 p("Once a day SMC Explorer looks online for a newer version and shows a bar at the bottom if there is one. It sends nothing about "
   "you or your files. To look now, choose <b>Check for updates</b> in the <b>…</b> menu. To turn the daily look off, untick <b>Tell "
-  "me about new versions</b>.")
+  "me about new versions</b> in <b>Options</b>.")
 p("If something goes wrong", h1)
 p("Details of unexpected problems are saved in <b>.config/smc-explorer/errors.log</b> in your home folder. Send that file with a "
   "short note about what you were doing to tuxsync@outlook.com. It can contain names of your files and folders, so look it over "

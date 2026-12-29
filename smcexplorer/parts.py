@@ -6,11 +6,11 @@ import time
 
 from PyQt6.QtCore import QEvent, QObject, QSize, QStringListModel, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QImageReader, QPainter, QPixmap
-from PyQt6.QtWidgets import (QCheckBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea,
                              QSizePolicy, QStackedLayout, QToolButton, QVBoxLayout, QWidget)
 
-from . import core, icons, ops
+from . import core, icons, network, ops
 from .files import background, drop_moves, paths_in
 
 PATH = Qt.ItemDataRole.UserRole + 2
@@ -240,13 +240,18 @@ class Side(QListWidget):
         for name, path in app.dirs.items():
             add(os.path.basename(path), path, app.folder_look(path))
         for path in s["pins"]:
-            if os.path.isdir(path):
+            top = ops.share_of(path)            # a network folder is only looked for if it is connected
+            if any(d.mount == top for d in app.drives) if top else os.path.isdir(path):
                 add(os.path.basename(path) or path, path, app.folder_look(path))
         rule()
         add("This PC", core.PC, ("pc",))
         for d in app.drives:
-            add(d.title(s["letters"]), d.mount, drive_look(d), d, True)
+            if not d.network:
+                add(d.title(s["letters"]), d.mount, drive_look(d), d, True)
         add("Network", core.NET, ("net",))
+        for d in app.drives:
+            if d.network:
+                add(d.name, d.mount, ("folder", "violet"), d, True)
         rule()
         add("Trash", core.TRASH, ("trash",))
         self.mark()
@@ -271,6 +276,10 @@ class Side(QListWidget):
             rows += [("Open", lambda: app.go(path)), ("Open in new tab", lambda: app.new_tab(path))]
         if drive and drive.removable and drive.mount and drive.device:
             rows.append(("Safely remove", lambda: app.eject(drive)))
+        if drive and drive.network and ops.share_of(drive.mount):
+            rows.append(("Disconnect", lambda: app.disconnect_from(drive)))
+        if path == core.NET:
+            rows.append(("Connect to a shared folder…", app.connect_to))
         if path in app.settings["pins"]:
             rows.append(("Unpin from sidebar", lambda: app.pin(path)))
         if path == core.TRASH:
@@ -341,8 +350,8 @@ def card(pic, title, note="", extra=None):
     return out
 
 
-class Computer(QScrollArea):
-    """This PC."""
+class Cards(QScrollArea):
+    """A page of big buttons in groups, as many across as fit."""
 
     def __init__(self, app):
         super().__init__()
@@ -351,54 +360,32 @@ class Computer(QScrollArea):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.cards, self.across = [], 0
 
-    def rebuild(self):
-        app = self.app
+    def fill(self, groups, top=None):
+        """groups: [(title, [cards], note shown when there are none)]"""
         body = QWidget()
         body.setObjectName("page")
         box = QVBoxLayout(body)
         box.setContentsMargins(20, 16, 20, 20)
         box.setSpacing(10)
-        ratio = app.devicePixelRatioF()
+        if top:
+            box.addLayout(top)
+            box.addSpacing(8)
         self.cards = []
-        for title, items in (("Drives", app.drives), ("Your folders", [core.HOME, *app.dirs.values()])):
+        for title, group, note in groups:
+            if not group and not note:
+                continue
             box.addWidget(label(title, "strong"))
             grid = QGridLayout()
             grid.setSpacing(10)
             box.addLayout(grid)
+            if not group:
+                box.addWidget(label(note, "dim", True))
             box.addSpacing(12)
-            group = []
-            for item in items:
-                if isinstance(item, core.Drive):
-                    group.append(self.drive_card(item, ratio))
-                else:
-                    b = card(icons.pixmap(*app.folder_look(item), size=38, ratio=ratio), core.place_name(item, []))
-                    b.clicked.connect(lambda _, p=item: app.go(p))
-                    group.append(b)
             self.cards.append((grid, group))
         box.addStretch(1)
         self.setWidget(body)
         self.across = 0
         self.lay()
-
-    def drive_card(self, d, ratio):
-        app = self.app
-        name = d.title(app.settings["letters"])
-        space = d.space() if d.mount else None
-        bar = None
-        if space:
-            used, free, total = space
-            bar = QProgressBar()
-            bar.setTextVisible(False)
-            bar.setRange(0, 1000)
-            bar.setValue(round(1000 * used / total) if total else 0)
-            if total and free / total < .1:
-                bar.setStyleSheet("QProgressBar::chunk { background: #c22f2f; }")
-            note = f"{core.size_text(free)} free of {core.size_text(total)}"
-        else:
-            note = f"{core.size_text(d.size)}, click to open" if not d.mount else "Not responding"
-        b = card(icons.pixmap(*drive_look(d), size=48, ratio=ratio), name, note, bar)
-        b.clicked.connect(lambda: app.go(d.mount) if d.mount else app.open_drive(d))
-        return b
 
     def lay(self):
         across = max(1, (self.viewport().width() - 40) // 270)
@@ -414,6 +401,344 @@ class Computer(QScrollArea):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.lay()
+
+
+class Computer(Cards):
+    """This PC."""
+
+    def rebuild(self, spaces):
+        """spaces: {mount: (used, free, total)}, measured in the background because a network folder can be slow."""
+        app, ratio = self.app, self.app.devicePixelRatioF()
+        own = []
+        for path in [core.HOME, *app.dirs.values()]:
+            b = card(icons.pixmap(*app.folder_look(path), size=38, ratio=ratio), core.place_name(path, []))
+            b.clicked.connect(lambda _, p=path: app.go(p))
+            own.append(b)
+        self.fill([("Drives", [self.drive_card(d, spaces, ratio) for d in app.drives if not d.network], ""),
+                   ("Network folders", [self.drive_card(d, spaces, ratio) for d in app.drives if d.network], ""),
+                   ("Your folders", own, "")])
+
+    def drive_card(self, d, spaces, ratio):
+        app = self.app
+        name = d.title(app.settings["letters"])
+        space = spaces.get(d.mount) if d.mount else None
+        bar = None
+        if space and space[2]:
+            used, free, total = space
+            bar = QProgressBar()
+            bar.setTextVisible(False)
+            bar.setRange(0, 1000)
+            bar.setValue(round(1000 * used / total))
+            if free / total < .1:
+                bar.setStyleSheet("QProgressBar::chunk { background: #c22f2f; }")
+            note = f"{core.size_text(free)} free of {core.size_text(total)}"
+        else:
+            note = f"{core.size_text(d.size)}, click to open" if not d.mount else "Connected" if d.network else "Not responding"
+        b = card(icons.pixmap(*drive_look(d), size=48, ratio=ratio), name, note, bar)
+        b.clicked.connect(lambda: app.go(d.mount) if d.mount else app.open_drive(d))
+        return b
+
+
+class Network(Cards):
+    """Shared folders that are open or saved, and computers found nearby."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.found, self.when, self.looking = [], 0.0, False
+
+    def rebuild(self):
+        app, ratio = self.app, self.app.devicePixelRatioF()
+        if not self.looking and time.monotonic() - self.when > 120:
+            self.look()
+        add, again = QPushButton("Connect to a shared folder…"), QPushButton("Look again")
+        add.setObjectName("go")
+        add.clicked.connect(lambda: app.connect_to())
+        again.setEnabled(not self.looking)
+        again.clicked.connect(lambda: (self.look(), self.rebuild()))
+        open_, urls = [], set()
+        for d in app.drives:
+            if d.network:
+                b = card(icons.pixmap("net", size=44, ratio=ratio), d.name, "Connected")
+                b.clicked.connect(lambda _, d=d: app.go(d.mount))
+                if ops.share_of(d.mount):
+                    b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                    b.customContextMenuRequested.connect(lambda at, d=d, b=b: app.pop_menu(
+                        [("Open", lambda: app.go(d.mount)), ("Disconnect", lambda: app.disconnect_from(d))],
+                        at=b.mapToGlobal(at)))
+                open_.append(b)
+                urls.add(d.mount)
+        saved = []
+        for n in app.settings["network"]:
+            if app.saved_path(n) in urls:
+                continue
+            b = card(icons.pixmap("net", size=44, ratio=ratio), n["name"], "Click to connect")
+            b.clicked.connect(lambda _, n=n: app.connect_saved(n))
+            b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda at, n=n, b=b: app.pop_menu(
+                [("Connect", lambda: app.connect_saved(n)), ("Remove from this list", lambda: app.forget_saved(n))],
+                at=b.mapToGlobal(at)))
+            saved.append(b)
+        near = []
+        for name, url in self.found:
+            b = card(icons.pixmap("pc", size=44, ratio=ratio), name, "SSH" if url.startswith("sftp") else "Shared folders")
+            b.clicked.connect(lambda _, u=url: app.connect_to(u))
+            near.append(b)
+        self.fill([("Connected", open_, ""), ("Saved", saved, ""),
+                   ("Computers nearby", near, "Looking…" if self.looking else
+                    "None found. Some computers don't announce themselves, so you can also connect by typing an address.")],
+                  row(add, again, None, gap=8))
+
+    def look(self):
+        self.looking = True
+
+        def done(found):
+            self.found, self.when, self.looking = found, time.monotonic(), False
+            if self.app.pane().path == core.NET or self.isVisible():
+                self.rebuild()
+        background(network.find_computers, done, lambda _: done([]))
+
+
+class Connect(Dialog):
+    """Asks for a shared folder's address, then for a name and password only if they're needed."""
+    WIDTH = 470
+
+    def __init__(self, app, url="", user="", ask_now=""):
+        super().__init__(app)
+        self.app, self.path, self.busy, self.closed = app, "", False, False
+        self.setWindowTitle("Connect to a shared folder")
+        out = QVBoxLayout(self)
+        out.setContentsMargins(24, 20, 24, 18)
+        out.setSpacing(10)
+        out.addWidget(label("Address", "strong"))
+        self.address = QLineEdit(url)
+        self.address.setPlaceholderText("\\\\computer\\folder")
+        self.address.setAccessibleName("Address")
+        self.address.textEdited.connect(self.edited)
+        out.addWidget(self.address)
+        out.addWidget(label("Type just the computer's name to see what it shares. For a Linux computer or a Raspberry Pi with SSH, "
+                            "use sftp://name@computer.", "dim", True))
+        self.list = QListWidget()
+        self.list.setAccessibleName("Shared folders")
+        self.list.setIconSize(QSize(24, 24))
+        self.list.setMinimumHeight(150)
+        self.list.itemDoubleClicked.connect(lambda _: self.go())
+        out.addWidget(self.list)
+        self.login = QWidget()
+        form = QGridLayout(self.login)
+        form.setContentsMargins(0, 4, 0, 0)
+        form.setVerticalSpacing(8)
+        self.user, self.password = QLineEdit(user), QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.keep = QCheckBox("Remember this password")
+        for n, (words, box) in enumerate((("User name", self.user), ("Password", self.password))):
+            tag = label(words)
+            tag.setBuddy(box)
+            box.setAccessibleName(words)
+            form.addWidget(tag, n, 0)
+            form.addWidget(box, n, 1)
+        form.addWidget(self.keep, 2, 1)
+        out.addWidget(self.login)
+        self.save = QCheckBox("Keep it on the Network page")
+        self.save.setChecked(True)
+        out.addWidget(self.save)
+        self.words = label("", "", True)
+        out.addWidget(self.words)
+        self.ok, cancel = QPushButton("Connect"), QPushButton("Cancel")
+        self.ok.setObjectName("go")
+        self.ok.setDefault(True)
+        self.ok.clicked.connect(self.go)
+        cancel.clicked.connect(self.reject)
+        out.addLayout(row(None, self.ok, cancel, gap=8))
+        self.list.hide()
+        self.login.setVisible(bool(ask_now))
+        self.words.setText(ask_now)
+        self.finished.connect(lambda _: setattr(self, "closed", True))
+        if url and not ask_now:
+            QTimer.singleShot(0, self.go)
+        elif ask_now:
+            (self.password if user else self.user).setFocus()
+
+    def edited(self):
+        self.list.clear()
+        self.list.hide()
+        self.words.setText("")
+
+    def say(self, text):
+        self.words.setText(text)
+        self.fit()
+
+    def go(self, trust=False):
+        if self.busy:
+            return
+        try:
+            url, user = network.tidy(self.address.text())
+        except OSError as e:
+            return self.say(str(e))
+        if user and not self.user.text():
+            self.user.setText(user)
+        user, password = self.user.text().strip(), self.password.text()
+        if not self.login.isHidden() and not user:
+            self.user.setFocus()
+            return self.say("Type a user name and password for that computer.")
+        picked = self.list.currentItem()
+        if url.startswith("smb:") and not network.parts_of(url) and picked and not self.list.isHidden():
+            url = network.tidy(f"{url}{network.quote(picked.text(), safe='')}")[0]
+        listing = url.startswith("smb:") and not network.parts_of(url)
+        if url.startswith("sftp:") and not user:
+            self.login.show()
+            self.user.setFocus()
+            return self.say("Type your user name and password on that computer.")
+        self.busy = True
+        self.ok.setEnabled(False)
+        self.say("Asking what it shares…" if listing else "Connecting…")
+
+        def work():
+            if listing:
+                return network.shares(url, user, password)
+            path = network.connect(url, user, password, trust)
+            kept = network.remember(url, user, password) if self.keep.isChecked() and password else None
+            return path, kept
+
+        def done(result):
+            if self.closed:
+                return
+            self.busy = False
+            self.ok.setEnabled(True)
+            if listing:
+                self.list.clear()
+                for name in result:
+                    QListWidgetItem(icons.icon("folder", "blue"), name, self.list)
+                self.list.setVisible(bool(result))
+                self.list.setCurrentRow(0)
+                self.list.setFocus()
+                return self.say("Choose a folder, then press Connect." if result else "That computer isn't sharing any folders "
+                                                                                      "with this sign-in.")
+            self.path, kept = result
+            if self.save.isChecked():
+                self.app.save_network(url, user)
+            if kept is False:
+                self.app.trouble("Connected, but the password couldn't be saved. You'll be asked for it next time.")
+            self.accept()
+
+        def failed(e):
+            if self.closed:
+                return
+            self.busy = False
+            self.ok.setEnabled(True)
+            if isinstance(e, network.NeedLogin):
+                self.login.show()
+                self.say("That name or password wasn't accepted." if e.wrong else "This computer wants a user name and password.")
+                (self.password if self.user.text() else self.user).setFocus()
+                self.password.selectAll()
+            elif isinstance(e, network.NeedTrust):
+                box = QMessageBox(QMessageBox.Icon.Question, "New computer", "", parent=self)
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setText("You haven't connected to this computer before.")
+                box.setInformativeText(f"{e}\n\nIf this is your own computer on your own network, it's normal to see this once.")
+                yes = box.addButton("Connect", QMessageBox.ButtonRole.AcceptRole)
+                box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+                box.exec()
+                if box.clickedButton() is yes:
+                    self.go(True)
+                else:
+                    self.say("")
+            else:
+                self.say(ops.explain(e))
+        background(work, done, failed)
+
+
+STARTS = {"home": "Home", "pc": "This PC", "net": "Network", "last": "The last folder I was in", "folder": "A folder I choose"}
+
+
+class Options(Dialog):
+    WIDTH = 460
+
+    def __init__(self, app):
+        super().__init__(app)
+        from . import updates
+        self.setWindowTitle("Options")
+        self.app, s = app, app.settings
+        out = QVBoxLayout(self)
+        out.setContentsMargins(24, 20, 24, 18)
+        out.setSpacing(9)
+
+        def head(words):
+            if out.count():
+                out.addSpacing(10)
+            out.addWidget(label(words, "strong"))
+
+        def tick(words, on):
+            b = QCheckBox(words)
+            b.setChecked(on)
+            out.addWidget(b)
+            return b
+        head("Opening")
+        self.start = QComboBox()
+        self.start.setAccessibleName("Open SMC Explorer to")
+        for key, words in STARTS.items():
+            self.start.addItem(words, key)
+        self.start.setCurrentIndex(max(0, self.start.findData(s["start"])))
+        tag = label("Open SMC Explorer to")
+        tag.setBuddy(self.start)
+        out.addLayout(row(tag, self.start, None, gap=10))
+        self.folder = QLineEdit(s["start_folder"] or core.HOME)
+        self.folder.setAccessibleName("Folder to open")
+        choose = QPushButton("Choose…")
+        choose.clicked.connect(self.choose)
+        self.pick = QWidget()
+        self.pick.setLayout(row(self.folder, choose, gap=8))
+        out.addWidget(self.pick)
+        self.start.currentIndexChanged.connect(self.changed)
+        self.tabs = tick("Open each folder in a new tab", s["new_tabs"])
+        head("Showing files")
+        self.hidden_ = tick("Hidden files", s["hidden"])
+        self.extensions = tick("File name extensions", s["extensions"])
+        self.letters = tick("Drive letters", s["letters"])
+        self.preview = tick("Preview pane", s["preview"])
+        head("Look")
+        self.theme = QComboBox()
+        self.theme.setAccessibleName("Theme")
+        for key, words in (("light", "Light"), ("dark", "Dark"), ("system", "Match the system")):
+            self.theme.addItem(words, key)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(s["theme"])))
+        tag = label("Theme")
+        tag.setBuddy(self.theme)
+        out.addLayout(row(tag, self.theme, None, gap=10))
+        self.frame_ = tick("Standard window title bar", s["frame"])
+        head("Updates")
+        self.updates = tick("Tell me about new versions", updates.load()["check"])
+        self.words = label("", "", True)
+        out.addWidget(self.words)
+        ok, cancel = QPushButton("OK"), QPushButton("Cancel")
+        ok.setObjectName("go")
+        ok.setDefault(True)
+        ok.clicked.connect(self.finish)
+        cancel.clicked.connect(self.reject)
+        out.addLayout(row(None, ok, cancel, gap=8))
+        self.changed()
+
+    def changed(self):
+        self.pick.setVisible(self.start.currentData() == "folder")
+        self.words.setText("")
+        if self.isVisible():
+            self.fit()
+
+    def choose(self):
+        path = QFileDialog.getExistingDirectory(self, "Choose a folder", self.folder.text())
+        if path:
+            self.folder.setText(path)
+
+    def finish(self):
+        folder = os.path.abspath(os.path.expanduser(self.folder.text().strip() or core.HOME))
+        if self.start.currentData() == "folder" and not os.path.isdir(folder):
+            self.words.setText("That folder can't be found. Check the spelling, or press Choose.")
+            return self.fit()
+        self.app.apply_options({
+            "start": self.start.currentData(), "start_folder": folder if self.start.currentData() == "folder" else
+            self.app.settings["start_folder"], "new_tabs": self.tabs.isChecked(), "hidden": self.hidden_.isChecked(),
+            "extensions": self.extensions.isChecked(), "letters": self.letters.isChecked(), "preview": self.preview.isChecked(),
+            "theme": self.theme.currentData(), "frame": self.frame_.isChecked()}, self.updates.isChecked())
+        self.accept()
 
 
 class Preview(QScrollArea):

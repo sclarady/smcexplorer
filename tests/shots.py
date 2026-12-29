@@ -51,6 +51,8 @@ core.drives = lambda blocks=None: [core.Drive("Linux System", "/", letter="C"),
                                    core.Drive("Windows", "", "/dev/none", "D", size=500_000_000_000, windows=True),
                                    core.Drive("PHOTOS", str(home / "3D Prints"), "/dev/none2", "E", True)]
 updates.look = lambda: None
+from smcexplorer import network  # noqa: E402
+network.find_computers = lambda: [("DESKTOP-PC", "smb://desktop-pc/"), ("Attic NAS", "smb://attic-nas.local/"), ("octopi", "sftp://octopi.local/")]
 
 
 def wait(ms=300):
@@ -416,6 +418,80 @@ during(w.extract_here, "damaged")
 during(lambda: w.item_menu(w.mapToGlobal(QPoint(300, 200)), True), "menu-archive")
 w.go(core.HOME)
 wait(500)
+
+# options, invert selection, new tabs, where it opens
+from smcexplorer import parts  # noqa: E402
+
+w.go(core.HOME)
+wait(500)
+total = len(w.pane().model.rows)
+w.pane().select(P("Garden") + P("Music"))
+key(Qt.Key.Key_A, C | S)
+check("invert selection", len(w.pane().selected()) == total - 2 and "Garden" not in [e.name for e in w.pane().selected()])
+w.invert()
+check("invert twice", {e.name for e in w.pane().selected()} == {"Garden", "Music"})
+w.set_view("l")
+w.invert()
+check("invert in icon view", len(w.pane().selected()) == total - 2)
+w.set_view("details")
+w.pane().view().clearSelection()
+during(w.properties, "properties-here")
+
+(home / "taken.txt").write_text("1")
+w.pane().load(True)
+wait(500)
+said = []
+real, w.trouble = w.trouble, said.append
+w.pane().select(P("taken.txt"))
+w.renamed(w.pane().selected()[0], "Shopping list.txt")
+wait(300)
+w.trouble = real
+check("renaming to a taken name explains itself", len(said) == 1 and "already exists" in said[0])
+(home / "taken.txt").unlink()
+
+
+def options(change):
+    def act():
+        box = gapp.activeModalWidget()
+        change(box)
+        box.grab().save(str(out / "options.png"))
+        box.finish()
+    QTimer.singleShot(400, act)
+    parts.Options(w).exec()
+    wait(400)
+
+
+options(lambda b: (b.tabs.setChecked(True), b.start.setCurrentIndex(b.start.findData("folder")),
+                   b.folder.setText(str(home / "Documents")), b.hidden_.setChecked(True)))
+s = core.Settings()
+check("options saved", s["new_tabs"] and s["hidden"] and s["start"] == "folder" and s["start_folder"] == str(home / "Documents"))
+tabs, here = w.tabs.count(), w.pane()
+v = w.pane().view()
+w.pane().view().scrollToTop()
+wait(300)
+at = v.visualRect(w.pane().model.index(w.pane().model.where[P("Garden")[0]], 0)).center()
+QTest.mouseClick(v.viewport(), Qt.MouseButton.LeftButton, pos=at)
+QTest.mouseDClick(v.viewport(), Qt.MouseButton.LeftButton, pos=at)
+wait(500)
+check("double click opens a new tab", w.tabs.count() == tabs + 1 and w.pane().path == P("Garden")[0] and here.path == core.HOME)
+w.close_tab(w.tabs.currentIndex())
+other = gui.open_window()
+wait(500)
+check("new window opens to the chosen folder", other.pane().path == str(home / "Documents"))
+other.close()
+for start, last, want in (("pc", "", core.PC), ("net", "", core.NET), ("last", str(home / "Music"), str(home / "Music")),
+                          ("last", "/gone", core.HOME), ("home", "", core.HOME)):
+    w.settings.update(start=start, last=last)
+    check(f"opens to {start} {last}", w.start_place() == want)
+options(lambda b: (b.tabs.setChecked(False), b.start.setCurrentIndex(0), b.hidden_.setChecked(False)))
+check("options turned back", not w.settings["new_tabs"] and not w.settings["hidden"])
+during(lambda: parts.Connect(w).exec(), "connect")
+w.go(core.NET)
+wait(900)
+w.preview.show_items([])
+shot("network")
+w.go(core.HOME)
+wait(400)
 
 # name clash dialog
 (home / "Garden" / "clash.txt").write_text("a")

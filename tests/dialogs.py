@@ -49,6 +49,8 @@ def look(name, act):
 look("about", w.about)
 look("about-checking", lambda: w.about(True))
 look("properties", w.properties)
+look("options", lambda: parts.Options(w).exec())
+look("connect", lambda: parts.Connect(w, "smb://x/y", "me", "This computer wants a user name and password.").exec())
 look("chooser", lambda: parts.choose_icon(w, w.pane().selected(), w))
 print("ALL FIT" if not bad else f"{bad} CUT OFF")
 os._exit(bool(bad))

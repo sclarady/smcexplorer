@@ -91,6 +91,13 @@ QProgressBar::chunk { background: #0b62b8; border-radius: 4px; }
 #progress, #update { background: %(bar)s; border-top: 1px solid %(line)s; }
 #toast { background: #26282c; border: 1px solid #4a4e56; border-radius: 10px; } #toast QLabel { color: white; }
 #toast QToolButton:hover { background: #3a3d43; }
+QComboBox { background: %(pane)s; color: %(ink)s; border: 1px solid %(line)s; border-radius: 4px; padding: 5px 8px; }
+QComboBox::drop-down { border: 0; width: 26px; }
+QComboBox::down-arrow { image: url(%(down)s); width: 13px; height: 13px; }
+QComboBox:focus { border: 1px solid %(acc)s; }
+QComboBox QAbstractItemView { background: %(bar)s; color: %(ink)s; border: 1px solid %(line)s; selection-background-color: %(sel)s;
+  selection-color: %(ink)s; }
+QCheckBox { spacing: 9px; padding: 2px 0; }
 QToolTip { background: %(bar)s; color: %(ink)s; border: 1px solid %(line)s; padding: 4px; }
 QScrollBar:vertical { background: transparent; width: 12px; margin: 0; }
 QScrollBar:horizontal { background: transparent; height: 12px; margin: 0; }

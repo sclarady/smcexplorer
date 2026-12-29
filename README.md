@@ -1,6 +1,6 @@
 # SMC Explorer
 
-A Linux file manager that feels at home if you know Windows File Explorer: tabs, a This PC page with your drives, colored folders with custom icons, a preview pane, ZIP and other archives, search, drag and drop, and undo.
+A Linux file manager that feels at home if you know Windows File Explorer: tabs, a This PC page with your drives, colored folders with custom icons, a preview pane, ZIP and other archives, shared folders on your network, search, drag and drop, and undo.
 
 **[Website and download](https://sclarady.github.io/smcexplorer/)** · **[User guide (PDF)](docs/SMC-Explorer-User-Guide.pdf)**
 
@@ -10,11 +10,11 @@ A Linux file manager that feels at home if you know Windows File Explorer: tabs,
 
 ## Install
 
-1. Download [smcexplorer_0.3.1_all.deb](docs/downloads/smcexplorer_0.3.1_all.deb).
+1. Download [smcexplorer_0.4.0_all.deb](docs/downloads/smcexplorer_0.4.0_all.deb).
 2. Double-click it and choose Install, or run this in the folder that holds it:
 
    ```sh
-   sudo apt install ./smcexplorer_0.3.1_all.deb
+   sudo apt install ./smcexplorer_0.4.0_all.deb
    ```
 
 It needs Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Your current file manager stays installed.
@@ -31,7 +31,9 @@ It needs Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Your curre
 
 - Folder colors and icons show only in SMC Explorer.
 - It asks GitHub about once a day if there is a new version. The check adds nothing about you or your files, and it never installs anything by itself. Turn it off in the **…** menu.
-- It can't yet browse the network for shared computers, open admin-only folders, or make ZIP files with a password.
+- Shared folders use GVfs. Passwords are kept only if you ask, in your system's own wallet.
+- Deleting on a network folder moves things to a hidden `.Trash` folder on that share, so they can be restored. Emptying the Trash removes them.
+- It can't yet open admin-only folders or make ZIP files with a password.
 
 ## Working on it
 
@@ -40,14 +42,15 @@ python3 -m smcexplorer                 # run without installing
 python3 -m unittest discover tests     # test the file handling
 python3 tests/dialogs.py               # check that no window cuts off its text
 python3 tests/shots.py /tmp/shots      # drive the real window and take pictures (uses throwaway files)
+python3 tests/network_window.py /tmp/n # the window on real shares; see the top of the file
 packaging/build-deb.sh                 # needs python3-reportlab and fonts-dejavu
 ```
 
-`ops.py` is everything that changes files, `archives.py` compresses and extracts, `core.py` reads folders and drives, `files.py` is the file list, `parts.py` the pieces around it, and `gui.py` the window.
+`ops.py` is everything that changes files, `archives.py` compresses and extracts, `network.py` finds computers and connects to them, `core.py` reads folders and drives, `files.py` is the file list, `parts.py` the pieces around it, and `gui.py` the window.
 
 ### Releasing a new version
 
-Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.3.1` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
+Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.4.0` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
 
 ## Contact
 

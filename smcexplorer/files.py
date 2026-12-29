@@ -9,7 +9,7 @@ from PyQt6.QtGui import QColor, QDrag, QImage, QImageReader, QPainter, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QLineEdit, QListView, QStyle, QStyledItemDelegate, QTreeView)
 
 from . import core, icons
-from .ops import split_name
+from .ops import place_id, share_of, split_name
 
 ENTRY = Qt.ItemDataRole.UserRole + 1
 VIEWS = {  # name: (words, icon size, cell size, icon above the words, second line)
@@ -67,7 +67,8 @@ class Thumbs(QObject):
         self.pool.setMaxThreadCount(2)
 
     def get(self, e):
-        if e.folder or e.broken or e.ending not in self.TYPES or e.size > 80_000_000 or not e.size:
+        if e.folder or e.broken or e.ending not in self.TYPES or not e.size or \
+                e.size > (12_000_000 if share_of(e.path) else 80_000_000):
             return None
         key = (e.path, e.mtime, e.size)
         if key in self.kept:
@@ -350,7 +351,7 @@ def drop_moves(event, paths, target):
     if keys & Qt.KeyboardModifier.ShiftModifier or target == core.TRASH:
         return True
     try:
-        return all(os.lstat(p).st_dev == os.stat(target).st_dev for p in paths)
+        return all(place_id(p) == place_id(os.path.realpath(target)) for p in paths)
     except OSError:
         return False
 

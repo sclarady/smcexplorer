@@ -51,10 +51,33 @@ def explain(error, path=""):
         errno.EFBIG: f"“{name}” is too big for this type of drive.",
         errno.EBUSY: f"“{name}” is in use.",
         errno.EIO: f"The drive had a problem reading or writing “{name}”.",
+        errno.ENOTSUP: f"That drive can't store “{name}”, or doesn't allow this.",
+        errno.ENOTCONN: "The connection to the other computer was lost.",
+        errno.EHOSTDOWN: "The other computer isn't answering.",
+        errno.ETIMEDOUT: "The other computer took too long to answer.",
         errno.ENODEV: "The drive is no longer connected.",
         errno.ENOTDIR: f"“{name}” is not a folder.",
     }
     return known.get(getattr(error, "errno", None), f"“{name}”: {getattr(error, 'strerror', None) or error}")
+
+
+# ---------------------------------------------------------------- shared folders on the network
+
+def gvfs_root():
+    """Where Linux shows the network folders that are open."""
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "gvfs")
+
+
+def share_of(path):
+    """The top of the network folder that path is in, or ""."""
+    root = gvfs_root() + "/"
+    return root + path[len(root):].partition("/")[0] if path.startswith(root) and len(path) > len(root) else ""
+
+
+def place_id(path):
+    """The same for two paths only if things can be moved between them without copying.
+    Linux says all network folders are one drive, so those are told apart by name."""
+    return share_of(path) or os.lstat(path).st_dev
 
 
 # ---------------------------------------------------------------- names and renaming
@@ -135,7 +158,8 @@ def protect(path):
         return
     home = os.path.realpath(os.path.expanduser("~"))
     real = os.path.realpath(full)
-    if real == "/" or inside(home, real) or os.path.dirname(real) == "/" or os.path.ismount(real):
+    if real == "/" or inside(home, real) or os.path.dirname(real) == "/" or os.path.ismount(real) \
+            or share_of(real) == real:
         raise Problem(f"“{os.path.basename(real) or 'Linux System'}” is needed by the system, so it can't be moved, "
                       "renamed or deleted.")
 
@@ -259,10 +283,10 @@ class Job:
         sources = [os.path.abspath(s) for s in dict.fromkeys(sources)]
         sources = [s for s in sources if not any(s != o and s.startswith(o + "/") for o in sources)]
         try:
-            here, crossed = os.stat(dest).st_dev, False
+            here, crossed = place_id(os.path.realpath(dest)), False
             for src in sources:
                 try:
-                    if not (move and os.lstat(src).st_dev == here):
+                    if not (move and place_id(src) == here):
                         self.total += self._measure(src)
                 except OSError:
                     pass                    # reported when its turn comes
@@ -287,7 +311,7 @@ class Job:
     @staticmethod
     def _dev(path):
         try:
-            return os.lstat(path).st_dev
+            return place_id(path)
         except OSError:
             return -1
 
@@ -322,7 +346,7 @@ class Job:
             else:
                 protect(dst)
                 replace = True
-        if move:
+        if move and self._dev(src) == self._dev(os.path.realpath(parent)):
             try:
                 self._place(src, dst, replace)
                 self.undo.append(("move", dst, src))
@@ -412,7 +436,7 @@ class Job:
         try:
             with open(src, "rb") as a, open(dst, "xb") as b:
                 before = os.fstat(a.fileno())
-                holes = before.st_blocks * 512 < before.st_size     # keep disk images from growing
+                holes = before.st_blocks * 512 < before.st_size and not share_of(dst)  # keep disk images from growing
                 while True:
                     self._check()
                     data = a.read(CHUNK)
@@ -425,7 +449,8 @@ class Job:
                     self._tick(len(data), name)
                     if b.tell() > before.st_size:
                         break                       # still being written to: caught just below
-                b.truncate()
+                if holes:
+                    b.truncate()
                 after = os.fstat(a.fileno())
                 if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                     raise Problem(f"“{name}” changed while it was being copied. Please try it again.")
@@ -534,6 +559,8 @@ def home_trash():
 
 def mount_of(path):
     path = os.path.realpath(path)
+    if share_of(path):
+        return share_of(path)
     while not os.path.ismount(path):
         path = os.path.dirname(path)
     return path

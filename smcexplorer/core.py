@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .ops import gvfs_root, share_of
+
 PC, NET, TRASH = "pc:", "net:", "trash:"
 SPECIAL = {PC: "This PC", NET: "Network", TRASH: "Trash"}
 # Kept on the folder itself, so they survive renames and moves. The second word is where the settings keep them otherwise.
@@ -32,7 +34,8 @@ def icons_dir():
 
 DEFAULTS = {"view": "details", "sort": "name", "descending": False, "hidden": False, "extensions": True,
             "letters": False, "preview": True, "theme": "light", "frame": False, "pins": [], "colors": {}, "icons": {},
-            "geometry": "", "columns": []}
+            "geometry": "", "columns": [],
+            "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": []}
 
 
 class Settings(dict):
@@ -106,6 +109,8 @@ class Entry:
 
 def read_tag(path, tag, settings):
     try:
+        if share_of(path):                  # these can't hold tags, and asking takes time
+            raise OSError
         return os.getxattr(path, tag[0]).decode()
     except (OSError, UnicodeDecodeError):
         found = settings[tag[1]].get(path, "")
@@ -306,9 +311,13 @@ def mounts():
 def fingerprint():
     """Changes whenever a drive is plugged in, opened or removed."""
     try:
-        return Path("/proc/partitions").read_text(), tuple(mounts())
+        now = Path("/proc/partitions").read_text(), tuple(mounts())
     except OSError:
-        return ()
+        now = ()
+    try:
+        return now, tuple(sorted(os.listdir(gvfs_root())))
+    except OSError:
+        return now, ()
 
 
 def _lsblk():
@@ -349,13 +358,16 @@ def drives(blocks=None):
     for point, kind_, source in mounts() if blocks is None else []:
         if kind_ in NETWORK and kind_ != "fuse.gvfsd-fuse" and not point.startswith(("/snap", "/var")):
             found.append(Drive(os.path.basename(point) or source, point, "", network=True))
+    if blocks is None:
+        from . import network
+        found += [Drive(s.name, s.path, "", network=True) for s in network.connected()]
     names = {}
     letters = iter("CDEFGHIJKLMNOPQRSTUVWXYZ")
     for d in found:
         names[d.name] = names.get(d.name, 0) + 1
         if names[d.name] > 1:
             d.name = f"{d.name} {names[d.name]}"
-        d.letter = next(letters, "")
+        d.letter = "" if d.network else next(letters, "")
     return found
 
 

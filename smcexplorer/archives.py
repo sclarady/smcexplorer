@@ -81,7 +81,7 @@ def extract(job, path, dest, password=""):
         else:
             mask = os.umask(0)
             os.umask(mask)
-            os.chmod(temp, 0o777 & ~mask)
+            _allow(temp, 0o777 & ~mask)
             made = _put(temp, dest, name[:-len(kind)])
     except BaseException:
         ops._force_remove(temp)
@@ -89,6 +89,13 @@ def extract(job, path, dest, password=""):
     job.made.append(made)
     job.undo.append(("trash", made))
     return made
+
+
+def _allow(path, mode):
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass                                    # network folders and USB sticks don't keep Linux permissions
 
 
 def _put(item, dest, name):
@@ -152,7 +159,7 @@ def _zip(job, path, temp, password):
                 with z.open(i) as source, open(target, "xb") as out:
                     _pour(job, source, out, parts[-1])
                 if mode & 0o100:
-                    os.chmod(target, os.stat(target).st_mode | 0o111 & (os.stat(target).st_mode >> 2))
+                    _allow(target, os.stat(target).st_mode | 0o111 & (os.stat(target).st_mode >> 2))
                 times.append((target, i.date_time))
             except OSError as e:
                 _give_up_if_full(e)
@@ -294,10 +301,10 @@ def _tidy(job, temp):
                     job.errors.append(f"The link “{name}” was skipped, because it points outside the archive.")
             elif stat.S_ISDIR(st.st_mode):
                 if st.st_mode & 0o700 != 0o700:
-                    os.chmod(path, stat.S_IMODE(st.st_mode) | 0o700)
+                    _allow(path, stat.S_IMODE(st.st_mode) | 0o700)
             elif stat.S_ISREG(st.st_mode):
                 if st.st_mode & 0o600 != 0o600 or st.st_mode & 0o6000:
-                    os.chmod(path, stat.S_IMODE(st.st_mode) & 0o777 | 0o600)
+                    _allow(path, stat.S_IMODE(st.st_mode) & 0o777 | 0o600)
             else:
                 os.unlink(path)
 
