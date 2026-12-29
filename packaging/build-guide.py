@@ -171,7 +171,8 @@ table([["Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut, paste"], ["Ctrl+Z", "Undo"], ["Del
        ["Ctrl+F", "Search"], ["Ctrl+H", "Show or hide hidden files"], ["Alt+P", "Show or hide the preview"],
        ["Alt+Enter", "Properties"], ["F5, F1", "Refresh, this guide"]], [2.8, 4.0])
 p("Updates", h1)
-p("Once a day SMC Explorer looks online for a newer version and shows a bar at the bottom if there is one. It sends nothing about "
+p("Once a day SMC Explorer looks online for a newer version and shows a bar at the bottom if there is one. Click <b>Update now</b> "
+  "and it downloads the new version, checks it, asks for your password to install it, and offers to restart. It sends nothing about "
   "you or your files. To look now, choose <b>Check for updates</b> in the <b>…</b> menu. To turn the daily look off, untick <b>Tell "
   "me about new versions</b> in <b>Options</b>.")
 p("If something goes wrong", h1)

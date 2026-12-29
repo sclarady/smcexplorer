@@ -1,3 +1,5 @@
+import io
+import hashlib
 import json
 import os
 import tempfile
@@ -84,6 +86,36 @@ class Updates(unittest.TestCase):
             found = set(re.findall(r"smcexplorer_([\d.]+)_all", (root / name).read_text()))
             self.assertEqual(found, {__version__}, name)
         self.assertEqual([p.name for p in (root / "docs/downloads").iterdir()], [f"smcexplorer_{__version__}_all.deb"])
+
+    def release(self, **changes):
+        import json
+        file = {"name": "smcexplorer_9.0.0_all.deb", "size": 5, "digest": "sha256:" + hashlib.sha256(b"hello").hexdigest(),
+                "browser_download_url": updates.FILES + "9.0.0/smcexplorer_9.0.0_all.deb", **changes}
+        return updates.read_file(json.dumps({"tag_name": "9.0.0", "assets": [None, {"name": "other"}, file]}), "9.0.0")
+
+    def test_installer_is_offered_only_if_it_can_be_checked(self):
+        self.assertTrue(self.release().url)
+        for bad in ({"digest": None}, {"digest": "sha256:12"}, {"size": 0}, {"size": 10**12}, {"name": "smcexplorer_8.0.0_all.deb"},
+                    {"browser_download_url": "https://example.com/smcexplorer_9.0.0_all.deb"}):
+            found = self.release(**bad)
+            self.assertEqual((found, found.url), ("9.0.0", ""), bad)
+        self.assertEqual(updates.read_file(b'{"tag_name": "9.0.0"}', "9.0.0").url, "")
+
+    def test_download_is_checked(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(tempfile, "tempdir", home):
+            for data, stop, good in ((b"hello", 0, True), (b"hellO", 0, False), (b"hell", 0, False), (b"hello!", 0, False),
+                                     (b"hello", 1, False)):
+                with mock.patch.object(updates.urllib.request, "urlopen", return_value=io.BytesIO(data)):
+                    if good:
+                        path = Path(updates.fetch(self.release(), {}))
+                        self.assertEqual((path.name, path.read_bytes()), ("smcexplorer_9.0.0_all.deb", b"hello"))
+                        path.unlink()
+                        path.parent.rmdir()
+                    else:
+                        with self.assertRaises(updates.Trouble):
+                            updates.fetch(self.release(), {"stop": stop})
+                self.assertEqual(os.listdir(home), [])
 
     def test_nothing_released_yet(self):
         error = updates.urllib.error.HTTPError("", 404, "", {}, None)

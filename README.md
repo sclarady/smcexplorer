@@ -10,11 +10,11 @@ A Linux file manager that feels at home if you know Windows File Explorer: tabs,
 
 ## Install
 
-1. Download [smcexplorer_0.4.0_all.deb](docs/downloads/smcexplorer_0.4.0_all.deb).
+1. Download [smcexplorer_0.4.2_all.deb](docs/downloads/smcexplorer_0.4.2_all.deb).
 2. Double-click it and choose Install, or run this in the folder that holds it:
 
    ```sh
-   sudo apt install ./smcexplorer_0.4.0_all.deb
+   sudo apt install ./smcexplorer_0.4.2_all.deb
    ```
 
 It needs Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Your current file manager stays installed.
@@ -30,7 +30,7 @@ It needs Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Your curre
 ## Good to know
 
 - Folder colors and icons show only in SMC Explorer.
-- It asks GitHub about once a day if there is a new version. The check adds nothing about you or your files, and it never installs anything by itself. Turn it off in the **…** menu.
+- It asks GitHub about once a day if there is a new version. The check adds nothing about you or your files. Nothing is installed until you click **Update now** and type your password, and the download is checked first. Turn the daily check off in Options.
 - Shared folders use GVfs. Passwords are kept only if you ask, in your system's own wallet.
 - Deleting on a network folder moves things to a hidden `.Trash` folder on that share, so they can be restored. Emptying the Trash removes them.
 - It can't yet open admin-only folders or make ZIP files with a password.
@@ -50,7 +50,7 @@ packaging/build-deb.sh                 # needs python3-reportlab and fonts-dejav
 
 ### Releasing a new version
 
-Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.4.0` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
+Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.4.2` and the .deb attached under its own name; **Update now** in the app needs that file. Everyone is told once the release is out. The tests check that the numbers match.
 
 ## Contact
 

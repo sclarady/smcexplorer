@@ -2,6 +2,7 @@
 """The SMC Explorer window."""
 import io
 import os
+import subprocess
 import sys
 import traceback
 import zipfile
@@ -15,7 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QInputD
 
 from . import __version__, archives, core, icons, network, ops, style, updates
 from .files import SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
-from .parts import Address, Computer, Connect, Dialog, Network, Options, Preview, Properties, Runner, Side, Toast, choose_icon, label, row, swatches
+from .parts import Address, Computer, Connect, Dialog, Network, Options, Preview, Properties, Runner, Side, Toast, Update, choose_icon, label, row, swatches
 
 WEBSITE = "https://sclarady.github.io/smcexplorer/"
 GUIDE = "SMC-Explorer-User-Guide.pdf"
@@ -465,10 +466,10 @@ class Window(QWidget):
 
         self.update_bar = QFrame()
         self.update_bar.setObjectName("update")
-        self.update_words, self.update_version = label("", wrap=True), ""
-        get, skip = QPushButton("Get it"), QPushButton("Not now")
+        self.update_words, self.update_version = label("", wrap=True), updates.Found()
+        get, skip = QPushButton("Update now"), QPushButton("Not now")
         get.setObjectName("go")
-        get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(updates.PAGE)))
+        get.clicked.connect(lambda: Update(self, self.update_version).exec())
         skip.clicked.connect(self.skip_update)
         self.update_bar.setLayout(row(self.update_words, None, get, skip, margins=(14, 7, 10, 7)))
         self.update_bar.hide()
@@ -1585,7 +1586,7 @@ class Window(QWidget):
 
     # ---------------------------------------------------------------- updates, guide and About
     def look_for_update(self, tell=None):
-        """tell(words) is given when the person asked; otherwise this is the quiet daily look."""
+        """tell(words, new) is given when the person asked; otherwise this is the quiet daily look."""
         if not tell and not updates.due(updates.load()):
             return
 
@@ -1599,12 +1600,30 @@ class Window(QWidget):
                 self.update_bar.show()
             if tell:
                 tell(f"Version {new} is available." if new else "No version has been released online yet."
-                     if new == "" else "You have the newest version.")
+                     if new == "" else "You have the newest version.", new)
 
         def failed(_):
             if tell:
                 tell("Couldn't check just now. Are you online?")
         background(updates.look, found, failed)
+
+    def updated(self):
+        for w in windows:
+            w.update_bar.hide()
+
+    def open_download_page(self):
+        QDesktopServices.openUrl(QUrl(updates.PAGE))
+
+    def restart(self):
+        """Closes every window and starts the version that was just installed, in the same folder."""
+        if any(w.runner.job or w.runner.queue for w in windows):
+            self.toast.say("Files are still being copied. The new version starts the next time you open SMC Explorer.")
+            return
+        here = self.pane().path
+        for w in list(windows):
+            w.close()
+        subprocess.Popen(["/usr/bin/smcexplorer"] + ([here] if os.path.isabs(here) and os.path.isdir(here) else []),
+                         stdin=subprocess.DEVNULL, start_new_session=True, cwd="/")
 
     def skip_update(self):
         choices = updates.load()
@@ -1650,14 +1669,24 @@ class Window(QWidget):
         look.setObjectName("go")
         result = label()
 
-        def tell(words):
+        found = []
+
+        def tell(words, new=None):
             try:
                 result.setText(words)
                 look.setEnabled(True)
+                if new:
+                    found[:] = [new]
+                    look.setText("Update now")
+                    box.fit()
             except RuntimeError:
                 pass                            # About was closed meanwhile
 
         def ask():
+            if found:
+                box.accept()
+                QTimer.singleShot(0, lambda: Update(self, found[0]).exec())
+                return
             look.setEnabled(False)
             result.setText("Checking…")
             self.look_for_update(tell)

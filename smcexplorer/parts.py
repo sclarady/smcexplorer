@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDia
                              QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea,
                              QSizePolicy, QStackedLayout, QToolButton, QVBoxLayout, QWidget)
 
-from . import core, icons, network, ops
+from . import __version__, core, icons, network, ops, updates
 from .files import background, drop_moves, paths_in
 
 PATH = Qt.ItemDataRole.UserRole + 2
@@ -496,6 +496,97 @@ class Network(Cards):
             if self.app.pane().path == core.NET or self.isVisible():
                 self.rebuild()
         background(network.find_computers, done, lambda _: done([]))
+
+
+class Update(Dialog):
+    """Downloads the new version, installs it, and offers to start it."""
+    WIDTH = 440
+
+    def __init__(self, app, found):
+        super().__init__(app)
+        self.app, self.found, self.stage, self.state = app, found, "", {}
+        self.setWindowTitle("Update SMC Explorer")
+        out = QVBoxLayout(self)
+        out.setContentsMargins(24, 20, 24, 18)
+        out.setSpacing(12)
+        self.title = label("", "strong", True)
+        self.words = label("", wrap=True)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.yes, self.no = QPushButton(), QPushButton()
+        self.yes.setObjectName("go")
+        self.yes.clicked.connect(self.act)
+        self.no.clicked.connect(self.reject)
+        for w in (self.title, self.words, self.bar):
+            out.addWidget(w)
+        out.addStretch(1)
+        out.addLayout(row(None, self.yes, self.no, gap=8))
+        self.timer = QTimer(self, interval=100)
+        self.timer.timeout.connect(self.count)
+        if found.url and updates.can_install():
+            self.start()
+        else:
+            self.show_stage("page", f"SMC Explorer {found} is available",
+                            f"You have {__version__}. This one has to be downloaded from its web page.", "Open the download page", "Not now")
+
+    def show_stage(self, stage, title, words, yes="", no=""):
+        self.stage = stage
+        self.title.setText(title)
+        self.words.setText(words)
+        self.bar.setVisible(stage in ("download", "install"))
+        self.yes.setText(yes)
+        self.yes.setVisible(bool(yes))
+        self.no.setText(no)
+        self.no.setVisible(bool(no))
+        if self.isVisible():
+            self.fit()
+
+    def start(self):
+        self.state = state = {"done": 0}
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        self.show_stage("download", f"Downloading SMC Explorer {self.found}…", f"You have {__version__}.", no="Cancel")
+        self.timer.start()
+        background(lambda: updates.fetch(self.found, state), self.fetched, self.failed)
+
+    def count(self):
+        self.bar.setValue(self.state["done"] * 1000 // self.found.size)
+
+    def fetched(self, path):
+        self.timer.stop()
+        self.bar.setRange(0, 0)
+        self.show_stage("install", f"Installing SMC Explorer {self.found}…", "Type your password if your system asks for it.")
+        background(lambda: updates.install(path, self.found), self.finished_update, self.failed)
+
+    def finished_update(self, _):
+        self.app.updated()
+        self.show_stage("done", f"SMC Explorer {self.found} is installed", "It starts the next time you open SMC Explorer, or you can restart it now.",
+                        "Restart now", "Later")
+
+    def failed(self, why):
+        self.timer.stop()
+        if self.state.get("stop"):
+            return
+        if isinstance(why, updates.Trouble):
+            words = str(why)
+        else:
+            words = "Something went wrong with the update."
+        self.show_stage("again" if isinstance(why, updates.Declined) else "page", "Not updated", words + f" You still have {__version__}.",
+                        "Try again" if isinstance(why, updates.Declined) else "Open the download page", "Close")
+
+    def act(self):
+        if self.stage == "again":
+            self.start()
+            return
+        restart = self.stage == "done"
+        self.accept()
+        QTimer.singleShot(0, self.app.restart if restart else self.app.open_download_page)
+
+    def reject(self):
+        if self.stage == "install":                 # it can't be stopped halfway, so the window stays
+            return
+        self.state["stop"] = True
+        super().reject()
 
 
 class Connect(Dialog):

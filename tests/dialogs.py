@@ -51,6 +51,18 @@ look("about-checking", lambda: w.about(True))
 look("properties", w.properties)
 look("options", lambda: parts.Options(w).exec())
 look("connect", lambda: parts.Connect(w, "smb://x/y", "me", "This computer wants a user name and password.").exec())
+new = updates.Found("9.9.9")
+look("update-page", lambda: parts.Update(w, new).exec())
+
+
+def update_stage(act):
+    box = parts.Update(w, new)
+    QTimer.singleShot(300, lambda: act(box))
+    box.exec()
+
+
+look("update-failed", lambda: update_stage(lambda b: b.failed(updates.Trouble("The update couldn't be installed. E: " + "A long reason " * 12))))
+look("update-done", lambda: update_stage(lambda b: b.finished_update(None)))
 look("chooser", lambda: parts.choose_icon(w, w.pane().selected(), w))
 print("ALL FIT" if not bad else f"{bad} CUT OFF")
 os._exit(bool(bad))
