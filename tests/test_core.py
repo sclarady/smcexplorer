@@ -70,6 +70,57 @@ class Core(unittest.TestCase):
             self.assertEqual(core.open_drive("/dev/sda3"), "/media/me/X")
 
 
+class Programs(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.folder = Path(self.home.name)
+
+    def tearDown(self):
+        self.home.cleanup()
+
+    def app(self, name, **lines):
+        path = self.folder / (name.lower().replace(" ", "-") + ".desktop")
+        lines = {"Type": "Application", "Name": name, "Exec": "true %F", **lines}
+        path.write_text("[Desktop Entry]\n" + "".join(f"{k}={v}\n" for k, v in lines.items()))
+        return core.read_app(str(path), path.name)
+
+    def test_which_programs_are_offered(self):
+        self.assertTrue(self.app("One").takes)
+        self.assertFalse(self.app("Two", Exec="true").takes)          # has no room for files, but is still offered
+        self.assertIsNone(self.app("Three", Hidden="true"))
+        self.assertIsNone(self.app("Four", NoDisplay="true"))
+        self.assertIsNotNone(self.app("Five", NoDisplay="true", MimeType="text/plain;"))
+        self.assertIsNone(self.app("Six", Type="Link"))
+        self.assertIsNone(self.app("Seven", TryExec="surely-not-here"))
+
+    def test_finding_by_typing(self):
+        apps = [self.app("Krita", GenericName="Digital Painting"), self.app("GNU Image Manipulation Program", Exec="gimp-2.10 %U"),
+                self.app("Tux Paint"), self.app("Paint Box"), self.app("Kate", Keywords="text;editor;")]
+        find = lambda text: [a.name for a in core.find_apps(apps, text)]
+        self.assertEqual(find("paint"), ["Paint Box", "Tux Paint", "Krita"])
+        self.assertEqual(find("GIMP"), ["GNU Image Manipulation Program"])
+        self.assertEqual(find("image gnu"), ["GNU Image Manipulation Program"])
+        self.assertEqual(find("editor"), ["Kate"])
+        self.assertEqual(find("nothing"), [])
+
+    def test_commands(self):
+        tool = self.folder / "my tool"
+        tool.write_text("#!/bin/sh\n")
+        self.assertIsNone(core.command(f"'{tool}'"))                    # not set up to run
+        tool.chmod(0o755)
+        found = core.command(f"'{tool}' -n 100%")
+        self.assertEqual(core.command_line(found, ["/a b", "/-c"]), [str(tool), "-n", "100%", "/a b", "/-c"])
+        self.assertEqual(core.app_of(found.key, {}), found)
+        for bad in ("", "surely-not-here", "'", "/etc", str(self.folder)):
+            self.assertIsNone(core.command(bad), bad)
+        self.assertIsNone(core.app_of("gone.desktop", {}))
+        self.assertTrue(core.app_of("term:sh", {}).terminal)
+
+    def test_shortcut_without_room_for_files(self):
+        app = self.app("Odd", Exec='env A=1 "/opt/My App/run" --name %c --rate 5%% %k')
+        self.assertEqual(core.command_line(app, ["/x y; rm z"]), ["env", "A=1", "/opt/My App/run", "--name", "--rate", "5%", "/x y; rm z"])
+
+
 class Updates(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(updates.read_feed(b'{"tag_name": "v1.2.3"}'), "1.2.3")

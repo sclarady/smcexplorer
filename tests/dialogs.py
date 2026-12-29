@@ -51,6 +51,7 @@ look("about-checking", lambda: w.about(True))
 look("properties", w.properties)
 look("options", lambda: parts.Options(w).exec())
 look("connect", lambda: parts.Connect(w, "smb://x/y", "me", "This computer wants a user name and password.").exec())
+look("open-with", lambda: parts.OpenWith(w, [str(Path(home, "A file with a really long name that goes on.txt"))], []).exec())
 new = updates.Found("9.9.9")
 look("update-page", lambda: parts.Update(w, new).exec())
 

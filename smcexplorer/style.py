@@ -48,6 +48,7 @@ QPushButton:hover { background: %(hov)s; } QPushButton:disabled { color: %(off)s
 QPushButton:focus { border: 2px solid %(acc)s; padding: 6px 15px; }
 QPushButton#go { background: #0b62b8; color: white; border-color: #0b62b8; font-weight: 600; }
 QPushButton#go:hover { background: #0a549d; }
+QPushButton#go:disabled { background: %(hov)s; color: %(off)s; border-color: %(line)s; }
 #field { background: %(pane)s; border: 1px solid %(line)s; border-radius: 6px; }
 #field QLineEdit { border: 0; background: transparent; color: %(ink)s; }
 QLineEdit { background: %(pane)s; color: %(ink)s; border: 1px solid %(line)s; border-radius: 4px; padding: 3px 6px;
@@ -66,6 +67,9 @@ QTreeView, QListView { background: %(pane)s; color: %(ink)s; border: 0; outline:
   selection-background-color: %(sel)s; selection-color: %(ink)s; }
 QTreeView::item { height: 33px; border: 0; padding: 0 6px; color: %(ink)s; }
 QTreeView::item:hover { background: %(hov)s; } QTreeView::item:selected { background: %(sel)s; }
+QListWidget#programs { border: 1px solid %(line)s; border-radius: 6px; padding: 4px; }
+QListWidget#programs::item { border-radius: 5px; padding: 0 6px; color: %(ink)s; } QListWidget#programs::item:hover { background: %(hov)s; }
+QListWidget#programs::item:selected { background: %(sel)s; } QListWidget#programs::item:disabled { color: %(dim)s; background: transparent; }
 QHeaderView { background: %(pane)s; }
 QHeaderView::section { background: %(pane)s; color: %(dim)s; border: 0; border-bottom: 1px solid %(line)s;
   border-right: 1px solid %(line)s; padding: 7px 8px; }

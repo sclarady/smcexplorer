@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The pieces around the file list: address bar, sidebar, preview, This PC, and the small dialogs."""
 import os
+import shlex
 import threading
 import time
 
@@ -496,6 +497,138 @@ class Network(Cards):
             if self.app.pane().path == core.NET or self.isVisible():
                 self.rebuild()
         background(network.find_computers, done, lambda _: done([]))
+
+
+class OpenWith(Dialog):
+    """Every program on the computer, with a box to type in. Also takes a command, or a program's own file."""
+    WIDTH = 480
+
+    def __init__(self, app, paths, likely):
+        super().__init__(app)
+        self.app, self.paths, self.likely, self.picked = app, paths, likely, None
+        self.setWindowTitle("Open with")
+        out = QVBoxLayout(self)
+        out.setContentsMargins(22, 18, 22, 16)
+        out.setSpacing(10)
+        name = os.path.basename(paths[0])
+        out.addWidget(label(f"Open “{breakable(name)}” with" if len(paths) == 1 else f"Open {len(paths)} files with", "strong", True))
+        self.box = QLineEdit()
+        self.box.setPlaceholderText("Type the name of a program")
+        self.box.setAccessibleName("Program")
+        self.box.setClearButtonEnabled(True)
+        self.box.textChanged.connect(self.fill)
+        self.box.installEventFilter(self)
+        out.addWidget(self.box)
+        self.list = QListWidget()
+        self.list.setAccessibleName("Programs")
+        self.list.setObjectName("programs")
+        self.list.setIconSize(QSize(24, 24))
+        self.list.setMinimumHeight(300)
+        self.list.currentItemChanged.connect(lambda *_: self.chosen())
+        self.list.itemActivated.connect(lambda _: self.go())
+        out.addWidget(self.list, 1)
+        self.note = label("", "dim", True)
+        out.addWidget(self.note)
+        self.terminal = QCheckBox("It works in a terminal window (like nano or vim)")
+        out.addWidget(self.terminal)
+        browse, self.yes, no = QPushButton("Browse…"), QPushButton("Open"), QPushButton("Cancel")
+        browse.setToolTip("Pick the program's own file, such as an AppImage")
+        self.yes.setObjectName("go")
+        self.yes.setDefault(True)
+        browse.setAutoDefault(False)
+        no.setAutoDefault(False)
+        browse.clicked.connect(self.browse)
+        self.yes.clicked.connect(self.go)
+        no.clicked.connect(self.reject)
+        out.addLayout(row(browse, None, self.yes, no, gap=8))
+        self.fill()
+        background(core.apps, self.renew)               # a program may have been installed since the window opened
+
+    def renew(self, found):
+        try:
+            if found.keys() != self.app.apps.keys():
+                self.app.apps = found
+                self.fill()
+        except RuntimeError:
+            pass                                        # closed meanwhile
+
+    def put(self, app, words=""):
+        item = QListWidgetItem(icons.app_icon(app.icon, self.app.colors["ink"]), words or app.name)
+        item.setData(PATH, app)
+        item.setSizeHint(QSize(0, max(34, self.fontMetrics().height() + 14)))
+        self.list.addItem(item)
+
+    def head(self, words):
+        item = QListWidgetItem(words)
+        item.setFlags(Qt.ItemFlag.NoItemFlags)
+        item.setSizeHint(QSize(0, self.fontMetrics().height() + 14))
+        self.list.addItem(item)
+
+    def fill(self):
+        text = self.box.text().strip()
+        self.list.clear()
+        every, names = [], set()
+        for a in sorted(self.app.apps.values(), key=lambda a: (core.natural(a.name), not a.takes)):
+            if a.name not in names:
+                names.add(a.name)
+                every.append(a)
+        typed = None
+        if text:
+            fits = core.find_apps(every, text)
+            for a in fits:
+                self.put(a)
+            typed = core.command(text)
+            if typed and not any(os.path.basename(text.split()[0]).lower() in a.words.lower().split() for a in fits):
+                self.put(typed, f"Run “{text}”")
+        else:
+            if self.likely:
+                self.head("Suggested")
+                for a in self.likely:
+                    self.put(a)
+                self.head("All programs")
+            for a in every:
+                self.put(a)
+        for n in range(self.list.count()):
+            if self.list.item(n).data(PATH):
+                self.list.setCurrentRow(n)
+                break
+        self.chosen()
+
+    def chosen(self):
+        item = self.list.currentItem()
+        self.picked = item.data(PATH) if item else None
+        self.yes.setEnabled(bool(self.picked))
+        self.note.setText("" if self.list.count() else "No program by that name was found. If you know where it is, choose Browse.")
+        for w, on in ((self.note, not self.list.count()), (self.terminal, bool(self.picked and self.picked.key.startswith("run:")))):
+            if w.isVisibleTo(self) != on:
+                w.setVisible(on)
+                if self.isVisible():
+                    self.fit()
+
+    def eventFilter(self, who, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
+            self.list.keyPressEvent(event)              # move through the list while typing
+            return True
+        return super().eventFilter(who, event)
+
+    def browse(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a program", core.HOME)
+        if not path:
+            return
+        found = core.read_app(path, "file:" + path) if path.endswith(".desktop") else core.command(shlex.quote(path))
+        if not found:
+            self.app.trouble("That file isn't set up to run as a program. For an AppImage, open its Properties in Dolphin, "
+                             "choose Permissions, and allow running it.")
+            return
+        self.picked = found
+        self.accept()
+
+    def go(self):
+        if not self.picked:
+            return
+        if self.picked.key.startswith("run:") and self.terminal.isChecked():
+            self.picked = core.command(self.picked.key[4:], True)
+        self.accept()
 
 
 class Update(Dialog):

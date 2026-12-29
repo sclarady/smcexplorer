@@ -82,8 +82,8 @@ fails = []
 sys.excepthook = lambda k, e, t: (gui.oops(k, e, t), fails.append(repr(e)))
 
 
-def check(what, ok):
-    print(("ok   " if ok else "FAIL ") + what)
+def check(what, ok, seen=""):
+    print(("ok   " if ok else "FAIL ") + what + ("" if ok or seen == "" else f": {seen}"))
     if not ok:
         fails.append(what)
 
@@ -236,6 +236,7 @@ w.set_view("l"); wait(300); shot("light-icons"); w.set_view("details")
 
 # menus and dialogs
 from PyQt6.QtCore import QTimer  # noqa: E402
+from PyQt6.QtWidgets import QMenu  # noqa: E402
 
 
 def during(act, name):
@@ -260,6 +261,59 @@ w.pane().select(P("My Projects"))
 during(w.properties, "properties")
 during(lambda: w.about(True), "about")
 during(w.color_menu, "colors")
+
+# Open with
+LIST = str(home / "Shopping list.txt")
+apps = home / ".local/share/applications"
+apps.mkdir(parents=True, exist_ok=True)
+tool, said = home / "write down", home / ".said"
+tool.write_text(f"#!/bin/sh\nprintf '%s|' \"$0\" \"$@\" >> '{said}'\n")
+tool.chmod(0o755)
+(apps / "plain.desktop").write_text(f'[Desktop Entry]\nType=Application\nName=Plain Viewer\nIcon=krita\nExec="{tool}" plain\n')
+(apps / "noter.desktop").write_text(f'[Desktop Entry]\nType=Application\nName=Noter\nExec="{tool}" noter %F\nMimeType=text/plain;\n')
+w.apps = core.apps()
+w.pane().select(P("Shopping list.txt"))
+
+
+def typed(text, act=None, name=""):
+    """Open the search window, type, check what is on top, and press Enter."""
+    seen = []
+
+    def snap():
+        box = gapp.activeModalWidget()
+        if text:
+            QTest.keyClicks(box.box, text)
+        QTest.qWait(100)
+        seen.extend(box.list.item(i).text() for i in range(box.list.count()))
+        if name:
+            box.grab().save(str(out / f"{name}.png"))
+        if act:
+            act(box)
+        QTest.keyClick(box.box, Qt.Key.Key_Return) if box.picked else box.close()
+    QTimer.singleShot(400, snap)
+    w.pick_app([LIST])
+    wait(700)
+    return seen
+
+
+seen = typed("", name="open-with")
+check("suggested first", seen[0] == "Suggested" and "Noter" in seen[:seen.index("All programs")], seen[:4])
+seen = typed("plain", name="open-with-typed")
+check("typing finds a program that doesn't announce itself", seen == ["Plain Viewer"], seen)
+check("and opens the file in it", said.exists() and f"plain|{LIST}|" in said.read_text(), said.exists() and said.read_text())
+check("it is remembered for that kind of file", [a.name for a in w.likely_apps(LIST)[1]][0] == "Plain Viewer")
+seen = typed("no such program")
+check("nothing found", seen == [], seen)
+seen = typed(f"'{tool}' -x", name="open-with-command")
+check("a command can be typed", seen == [f"Run “'{tool}' -x”"] and "-x|" in said.read_text(), seen)
+during(lambda: w.item_menu(w.mapToGlobal(QPoint(300, 300)), True), "menu-file")
+menu = QMenu(w)
+w.open_with(menu, w.pane().selected())
+check("the menu has them, with icons", [a.text() for a in menu.actions()][:2] == ["write down", "Plain Viewer"] and
+      all(not a.icon().isNull() for a in menu.actions() if a.text()), [a.text() for a in menu.actions()])
+menu.popup(w.mapToGlobal(QPoint(300, 300))); wait(300); menu.grab().save(str(out / "menu-open-with.png")); menu.close()
+tool.unlink(); said.unlink()
+w.pane().select(P("My Projects"))
 during(w.b_view.showMenu, "menu-view")
 during(w.b_more.showMenu, "menu-more")
 

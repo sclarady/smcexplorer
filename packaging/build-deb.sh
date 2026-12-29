@@ -10,7 +10,7 @@ install -m644 smcexplorer/smcexplorer.svg "$root/usr/share/icons/hicolor/scalabl
 install -m644 packaging/smcexplorer.desktop "$root/usr/share/applications/"
 install -m755 packaging/smcexplorer "$root/usr/bin/smcexplorer"
 install -m644 README.md packaging/copyright "$root/usr/share/doc/smcexplorer/"
-printf "smcexplorer (%s) stable; urgency=low\n\n  * Updates can be downloaded and installed from inside the app.\n\n -- Shawn M. Clarady <tuxsync@outlook.com>  Mon, 28 Dec 2026 22:30:00 -0500\n" "$version" | gzip -9n > "$root/usr/share/doc/smcexplorer/changelog.gz"
+printf "smcexplorer (%s) stable; urgency=low\n\n  * Open with can search for any program by name. Menus have icons.\n\n -- Shawn M. Clarady <tuxsync@outlook.com>  Tue, 29 Dec 2026 02:00:00 -0500\n" "$version" | gzip -9n > "$root/usr/share/doc/smcexplorer/changelog.gz"
 chmod 644 "$root/usr/share/doc/smcexplorer/changelog.gz"
 python3 packaging/build-guide.py "$version" docs/SMC-Explorer-User-Guide.pdf
 install -m644 docs/SMC-Explorer-User-Guide.pdf "$root/usr/share/smcexplorer/"

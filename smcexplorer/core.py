@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import stat
+import shlex
 import subprocess
+import typing
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,7 +37,7 @@ def icons_dir():
 DEFAULTS = {"view": "details", "sort": "name", "descending": False, "hidden": False, "extensions": True,
             "letters": False, "preview": True, "theme": "light", "frame": False, "pins": [], "colors": {}, "icons": {},
             "geometry": "", "columns": [],
-            "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": []}
+            "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": [], "opened_with": {}}
 
 
 class Settings(dict):
@@ -444,31 +446,116 @@ def _app_dirs():
     return [os.path.join(d, "applications") for d in dict.fromkeys([home, *data.split(":"), *extra]) if d]
 
 
+class App(typing.NamedTuple):
+    """A program. key: how it is remembered. types: the kinds of file it says it opens. takes: its shortcut has room for files."""
+    key: str
+    name: str
+    file: str = ""
+    types: frozenset = frozenset()
+    icon: str = ""
+    words: str = ""
+    run: str = ""
+    terminal: bool = False
+    takes: bool = False
+
+
+def read_app(path, key):
+    """The program a .desktop file describes, or None if it isn't one to offer."""
+    ini = configparser.RawConfigParser(strict=False, interpolation=None)
+    ini.optionxform = str
+    try:
+        ini.read(path, encoding="utf-8")
+        e = ini["Desktop Entry"]
+    except (configparser.Error, KeyError, OSError, UnicodeDecodeError):
+        return None
+    run, kinds = e.get("Exec", ""), frozenset(filter(None, e.get("MimeType", "").split(";")))
+    takes = bool(re.search(r"%[fFuU]", run))
+    if e.get("Type") != "Application" or e.get("Hidden") == "true" or not run.strip() or key == "smcexplorer.desktop" or \
+            (e.get("NoDisplay") == "true" and not (kinds and takes)) or \
+            (e.get("TryExec") and not shutil.which(e["TryExec"])):
+        return None
+    program = os.path.basename(next((w for w in run.replace('"', "").split() if "=" not in w and w != "env"), ""))
+    words = " ".join((e.get("GenericName", ""), e.get("Keywords", "").replace(";", " "), program, key[:-8]))
+    return App(key, e.get("Name", key), path, kinds, e.get("Icon", ""), words, run, e.get("Terminal") == "true", takes)
+
+
 def apps():
-    """{id: (name, file, types)} of every program that can open files."""
-    found = {}
+    """{key: App} of every program on this computer that has a shortcut."""
+    found, seen = {}, set()
     for folder in _app_dirs():
         for root, _, files in os.walk(folder):
             for f in files:
-                if not f.endswith(".desktop"):
-                    continue
-                path = os.path.join(root, f)
-                key = os.path.relpath(path, folder).replace("/", "-")
-                if key in found:
-                    continue
-                ini = configparser.RawConfigParser(strict=False, interpolation=None)
-                ini.optionxform = str
-                try:
-                    ini.read(path, encoding="utf-8")
-                    e = ini["Desktop Entry"]
-                except (configparser.Error, KeyError, OSError, UnicodeDecodeError):
-                    continue
-                run = e.get("Exec", "")
-                shown = e.get("NoDisplay", "false") != "true" or e.get("MimeType")
-                if e.get("Type") == "Application" and e.get("Hidden") != "true" and shown and \
-                        re.search(r"%[fFuU]", run) and key != "smcexplorer.desktop":
-                    found[key] = (e.get("Name", key), path, set(filter(None, e.get("MimeType", "").split(";"))))
+                key = os.path.relpath(os.path.join(root, f), folder).replace("/", "-")
+                if f.endswith(".desktop") and key not in seen:
+                    seen.add(key)                       # the person's own copy hides the system's
+                    app = read_app(os.path.join(root, f), key)
+                    if app:
+                        found[key] = app
     return found
+
+
+def find_apps(apps, text):
+    """Programs that fit what was typed, best first. Every word typed has to be found somewhere."""
+    typed = text.lower().split()
+    fits = []
+    for app in apps:
+        name, words = app.name.lower(), app.words.lower()
+        starts = re.split(r"[^\w+]+", name)
+        if all(t in name or t in words for t in typed):
+            rank = 0 if name.startswith(" ".join(typed)) else 1 if all(any(s.startswith(t) for s in starts) for t in typed) else \
+                2 if all(t in name for t in typed) else 3
+            fits.append((rank, natural(app.name), app))
+    return [app for _, _, app in sorted(fits, key=lambda x: x[:2])]
+
+
+def command(text, terminal=False):
+    """A program typed by its command or its path, or None if there isn't one."""
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        return None
+    if not argv:
+        return None
+    path = os.path.expanduser(argv[0])
+    places = os.pathsep.join([os.environ.get("PATH", ""), os.path.join(HOME, ".local/bin"), "/usr/local/bin", "/usr/games", "/usr/sbin"])
+    found = path if "/" in path and os.path.isfile(path) and os.access(path, os.X_OK) else \
+        shutil.which(path, path=places) if "/" not in path else None
+    if not found:
+        return None
+    run = shlex.join([os.path.abspath(found), *argv[1:]]).replace("%", "%%")
+    return App(("term:" if terminal else "run:") + text.strip(), os.path.basename(found), run=run, terminal=terminal)
+
+
+def app_of(key, apps):
+    """The program a remembered key stands for, if it's still there."""
+    if key in apps:
+        return apps[key]
+    kind, _, text = key.partition(":")
+    return command(text, kind == "term") if kind in ("run", "term") else None
+
+
+def command_line(app, paths):
+    """What to run to open files in a program whose shortcut has no room for them."""
+    argv = []
+    for word in shlex.split(app.run):
+        if not re.fullmatch(r"%[a-zA-Z]", word):
+            argv.append(re.sub(r"%([a-zA-Z%])", lambda m: "%" if m[1] == "%" else "", word))
+    argv += paths
+    if app.terminal:
+        for name, flag in (("x-terminal-emulator", "-e"), ("konsole", "-e"), ("gnome-terminal", "--"), ("xfce4-terminal", "-x"), ("xterm", "-e")):
+            if shutil.which(name):
+                return [name, flag, *argv]
+        raise OSError("no terminal")
+    return argv
+
+
+def open_in(app, paths):
+    """Opens files in a program. Raises OSError or ValueError if it can't be started."""
+    if app.takes:
+        run_with(app.file, paths)
+    else:
+        subprocess.Popen(command_line(app, paths), start_new_session=True, cwd=os.path.dirname(paths[0]) if paths else HOME,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def run_with(desktop_file, paths):

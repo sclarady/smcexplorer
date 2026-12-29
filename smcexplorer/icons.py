@@ -112,8 +112,32 @@ TOOLS = {
     "x": "M5.500 5.500l9 9M14.500 5.500l-9 9", "plus": "M10 4v12M4 10h12",
     "find": "M9 3.500a5.500 5.500 0 1 0 0 11a5.500 5.500 0 1 0 0-11M13 13l4 4",
     "extract": "M3 9v7.500h14V9M10 12.500V3M6.500 6L10 2.500 13.500 6", "zip": "M4 3h12v14H4zM10 3v2M10 7v2M8.500 11.500h3v3h-3z",
+    "open": "M3 16V5h5l1.500 2H16v2.500M3 16l2.500-6.500H18L15.500 16z", "tab": "M2.500 16V4.500h6V8h9v8zM10 10v4M8 12h4",
+    "window": "M3 4h14v12H3zM3 7.500h14", "apps": "M3.500 3.500h5v5h-5zM3.500 11.500h5v5h-5zM11.500 11.500h5v5h-5zM14 3v6M11 6h6",
+    "app": "M3 4h14v12H3zM3 7.500h14M6.500 10.500l2 1.500-2 1.500M10.500 13.500h3",
+    "path": "M8 12l4-4M7 9l-2.200 2.200a2.800 2.800 0 0 0 4 4L11 13M9 7l2.200-2.200a2.800 2.800 0 0 1 4 4L13 11",
+    "undo": "M7 4L3.500 7.500 7 11M4 7.500h7.500a4.500 4.500 0 0 1 0 9H8", "all": "M3 3h14v14H3zM6.500 10l2.500 2.500 4.500-5",
+    "none": "M3 3h14v14H3z", "invert": "M3 3h9v9H3zM12 8h5v9H8v-5",
+    "info": "M10 2.500a7.500 7.500 0 1 0 0 15a7.500 7.500 0 1 0 0-15M10 9v5M10 6.200h.01",
+    "options": "M3 6h7M14 6h3M12 4v4M3 14h3M10 14h7M8 12v4", "book": "M4 3h11v14H5.500A1.500 1.500 0 0 1 4 15.500zM4 14h11M7 6.500h5",
+    "get": "M10 3v9M6.500 8.500L10 12l3.500-3.500M3.500 16.500h13", "pin": "M7 3h6M8 3v5l-2.500 3h9L12 8V3M10 11v6",
+    "color": "M10 3c3 3.500 4.500 5.700 4.500 8a4.500 4.500 0 0 1-9 0c0-2.300 1.500-4.500 4.500-8z",
+    "image": "M3 4h14v12H3zM3 13.500l4-4 3.500 3.500 2-2 4.500 4M13 7.500h.01",
+    "net": "M10 2.500a7.500 7.500 0 1 0 0 15a7.500 7.500 0 1 0 0-15M2.500 10h15M10 2.500c-4 4-4 11 0 15M10 2.500c4 4 4 11 0 15",
+    "file": "M5 2.500h7l3.500 3.500v11.500H5zM12 2.500V6h3.500", "text": "M5 2.500h7l3.500 3.500v11.500H5zM12 2.500V6h3.500M7.500 10h5M7.500 13h5",
     "min": "M5 10h10", "max": "M5 5h10v10H5z", "eject": "M10 4l6 7H4zM4 15h12",
 }
+
+MENU = {  # the picture beside each line of a menu
+    "Open": "open", "Open in new tab": "tab", "Open in this tab": "open", "Open in new window": "window", "New window": "window",
+    "Open with": "apps", "Find another app…": "find", "Show in its folder": "open", "Extract here": "extract", "Extract to…": "extract",
+    "Cut": "cut", "Copy": "copy", "Copy path": "path", "Paste": "paste", "Paste into this folder": "paste", "Compress to ZIP": "zip",
+    "Rename": "rename", "Move to Trash": "delete", "Delete for good…": "delete", "Empty Trash…": "delete", "Restore": "restore",
+    "Folder color": "color", "Back to normal": "undo", "Change icon…": "image", "Pin to sidebar": "pin", "Unpin from sidebar": "pin",
+    "Properties": "info", "New": "new", "Folder": "new", "Text file": "text", "Document": "file", "Undo": "undo", "View": "view",
+    "Sort": "sort", "Refresh": "refresh", "Select all": "all", "Select none": "none", "Invert selection": "invert", "Options": "options",
+    "Connect to a shared folder…": "net", "Connect": "net", "Disconnect": "eject", "Remove from this list": "x", "Safely remove": "eject",
+    "User guide (PDF)": "book", "Check for updates": "get", "About SMC Explorer": "info"}
 
 
 def _draw(body, box, size, ratio):
@@ -249,3 +273,27 @@ def icon(*look):
         for mode in (QIcon.Mode.Normal, QIcon.Mode.Selected):
             out.addPixmap(pixmap(*look, size=size), mode)
     return out
+
+
+@lru_cache(maxsize=1000)
+def app_icon(name, color):
+    """A program's own icon, or a plain one if it has none."""
+    found = QIcon()
+    if os.path.isabs(name):
+        found = QIcon(name) if os.path.isfile(name) else found
+    elif name:
+        found = QIcon.fromTheme(name)
+        if found.isNull() and name.endswith((".png", ".svg", ".xpm")):
+            found = QIcon.fromTheme(name[:-4])
+        for end in ("", ".png", ".svg", ".xpm"):
+            if found.isNull() and os.path.isfile(f"/usr/share/pixmaps/{name}{end}"):
+                found = QIcon(f"/usr/share/pixmaps/{name}{end}")
+    return found if found.availableSizes() or not found.pixmap(16, 16).isNull() else tool("app", color, size=24)
+
+
+def app_themes():
+    """Lets fromTheme find the icons of Flatpak and Snap programs too."""
+    paths = QIcon.themeSearchPaths()
+    more = [os.path.join(os.path.dirname(folder), "icons") for folder in core._app_dirs()]
+    QIcon.setThemeSearchPaths(paths + [p for p in more if p not in paths and os.path.isdir(p)])
+    QIcon.setFallbackThemeName("hicolor")

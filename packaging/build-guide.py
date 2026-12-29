@@ -91,6 +91,10 @@ points("<b>New</b> makes a folder, a text file or a document.",
        "<b>Drag</b> files onto a folder. On the same drive this moves them, and to another drive it copies them. Hold <b>Ctrl</b> "
        "to always copy or <b>Shift</b> to always move.",
        "<b>Undo</b> with Ctrl+Z. It takes back your last 30 changes, one at a time, until you close the window.")
+p("Open a file in another app", h2)
+p("Right-click the file and choose <b>Open with</b>. If the app isn't listed, choose <b>Find another app</b> and type its name. That "
+  "searches every program on your computer. You can also type a command, or press <b>Browse</b> to pick a program's own file, such as an "
+  "AppImage. The app you choose is listed first next time.")
 p("If a file with that name is already there", h2)
 picture("clash.png", 3.9, "<b>Keep both</b> gives the new one a number. <b>Replace</b> puts the old one in the Trash.")
 p("How your files are kept safe", h2)

@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QInputD
 
 from . import __version__, archives, core, icons, network, ops, style, updates
 from .files import SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
-from .parts import Address, Computer, Connect, Dialog, Network, Options, Preview, Properties, Runner, Side, Toast, Update, choose_icon, label, row, swatches
+from .parts import Address, Computer, Connect, Dialog, Network, OpenWith, Options, Preview, Properties, Runner, Side, Toast, Update, choose_icon, label, row, swatches
 
 WEBSITE = "https://sclarady.github.io/smcexplorer/"
 GUIDE = "SMC-Explorer-User-Guide.pdf"
@@ -927,13 +927,20 @@ class Window(QWidget):
     def pop_menu(self, rows, under=None, at=None):
         menu = QMenu(self)
         for words, act in rows:
-            menu.addAction(words.replace("&", "&&"), act)
+            self.add(menu, words, act)
         menu.exec(at or under.mapToGlobal(under.rect().bottomLeft()))
 
-    @staticmethod
-    def add(menu, words, act, keys="", on=True, tick=None):
+    def picture(self, words):
+        name = icons.MENU.get(words)
+        return icons.tool(name, self.colors["ink"], self.colors["off"]) if name else QIcon()
+
+    def submenu(self, menu, words):
+        return menu.addMenu(self.picture(words), words)
+
+    def add(self, menu, words, act, keys="", on=True, tick=None):
         a = menu.addAction(words.replace("&", "&&") + (f"\t{keys}" if keys else ""), act)
         a.setEnabled(on)
+        a.setIcon(self.picture(words) if tick is None else QIcon())
         if tick is not None:
             a.setCheckable(True)
             a.setChecked(tick)
@@ -1015,13 +1022,13 @@ class Window(QWidget):
             return
         if not chosen:
             write = self.can_write()
-            new = menu.addMenu("New")
+            new = self.submenu(menu, "New")
             self.fill_new(new)
             new.setEnabled(write)
             add("Paste", self.paste, "Ctrl+V", self.b_paste.isEnabled())
             add("Undo", self.undo, "Ctrl+Z", bool(self.steps))
             menu.addSeparator()
-            view, sort = menu.addMenu("View"), menu.addMenu("Sort")
+            view, sort = self.submenu(menu, "View"), self.submenu(menu, "Sort")
             self.fill_view(view)
             self.fill_sort(sort)
             add("Refresh", self.refresh, "F5")
@@ -1044,7 +1051,7 @@ class Window(QWidget):
             add("Extract here", self.extract_here)
             add("Extract to…", self.extract_to)
         if not any(e.folder for e in chosen):
-            self.open_with(menu.addMenu("Open with"), chosen)
+            self.open_with(self.submenu(menu, "Open with"), chosen)
         if pane.words and one:
             add("Show in its folder", lambda: self.go(os.path.dirname(one.path), one.path))
         menu.addSeparator()
@@ -1061,12 +1068,12 @@ class Window(QWidget):
         folders = [e for e in chosen if e.folder]
         if folders:
             menu.addSeparator()
-            colors = menu.addMenu("Folder color")
+            colors = self.submenu(menu, "Folder color")
             for name in icons.COLORS:
                 a = colors.addAction(name.capitalize(), lambda n=name: self.paint_folders(folders, n))
                 a.setIcon(icons.icon("folder", name))
             colors.addSeparator()
-            colors.addAction("Back to normal", lambda: self.paint_folders(folders, ""))
+            self.add(colors, "Back to normal", lambda: self.paint_folders(folders, ""))
         if folders and len(folders) == len(chosen):
             add("Change icon…", lambda: choose_icon(self, folders, self))
         if one and one.folder:
@@ -1079,27 +1086,44 @@ class Window(QWidget):
         path = self.pane().path
         return core.make_entry(path, core.place_name(path, self.drives), self.settings)
 
-    def open_with(self, menu, chosen):
+    def likely_apps(self, path):
+        """(kind of file, the programs to suggest for it): the ones chosen before, then those that say they open it."""
         from PyQt6.QtCore import QMimeDatabase
-        mime = QMimeDatabase().mimeTypeForFile(chosen[0].path)
-        kinds = [mime.name(), *mime.aliases(), *mime.allAncestors()]
-        paths, shown = [e.path for e in chosen], set()
-        for kind in kinds:
-            for key, (name, file, types) in sorted(self.apps.items(), key=lambda x: x[1][0].lower()):
-                if kind in types and name not in shown and len(shown) < 12:
-                    shown.add(name)
-                    menu.addAction(name.replace("&", "&&"), lambda f=file: core.run_with(f, paths))
-        if shown:
+        mime = QMimeDatabase().mimeTypeForFile(path)
+        before = self.settings["opened_with"].get(mime.name(), [])
+        found = [core.app_of(key, self.apps) for key in (before if isinstance(before, list) else []) if isinstance(key, str)]
+        for kind in [mime.name(), *mime.aliases(), *mime.allAncestors()]:
+            found += sorted((a for a in self.apps.values() if a.takes and kind in a.types), key=lambda a: a.name.lower())
+        names, out = set(), []
+        for a in found:
+            if a and a.name not in names and len(out) < 12:
+                names.add(a.name)
+                out.append(a)
+        return mime.name(), out
+
+    def open_with(self, menu, chosen):
+        kind, likely = self.likely_apps(chosen[0].path)
+        paths = [e.path for e in chosen]
+        for a in likely:
+            menu.addAction(icons.app_icon(a.icon, self.colors["ink"]), a.name.replace("&", "&&"), lambda a=a: self.start_app(a, paths))
+        if likely:
             menu.addSeparator()
-        menu.addAction("Another app…", lambda: self.pick_app(paths))
+        self.add(menu, "Find another app…", lambda: self.pick_app(paths))
 
     def pick_app(self, paths):
-        names = {}
-        for name, file, _ in self.apps.values():
-            names.setdefault(name, file)
-        name, ok = QInputDialog.getItem(self, "Open with", "Choose an app:", sorted(names, key=str.lower), 0, False)
-        if ok and name:
-            core.run_with(names[name], paths)
+        kind, likely = self.likely_apps(paths[0])
+        box = OpenWith(self, paths, likely)
+        if box.exec() and box.picked and self.start_app(box.picked, paths) and not box.picked.key.startswith("file:"):
+            before = self.settings["opened_with"]
+            old = before.get(kind) if isinstance(before.get(kind), list) else []
+            self.settings.set(opened_with={**before, kind: [box.picked.key, *(k for k in old if k != box.picked.key)][:4]})
+
+    def start_app(self, app, paths):
+        try:
+            core.open_in(app, paths)
+            return True
+        except (OSError, ValueError):
+            self.trouble(f"“{app.name}” couldn't be started.")
 
     # ---------------------------------------------------------------- shared folders
     def connect_to(self, url="", user="", ask_now=""):
@@ -1754,6 +1778,7 @@ def main():
     app.setApplicationName("SMC Explorer")
     app.setDesktopFileName("smcexplorer")
     app.setStyle("Fusion")
+    icons.app_themes()
     path = select = None
     if len(sys.argv) > 1:
         text = sys.argv[1]
