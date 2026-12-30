@@ -1711,7 +1711,8 @@ class Window(QWidget):
     def set_view(self, view):
         self.settings.set(view=view)
         keep = [e.path for e in self.pane().selected()]
-        self.pane().arrange()
+        for pane in self.panes():
+            pane.arrange()
         self.pane().select(keep)
         self.pane().focus()
 

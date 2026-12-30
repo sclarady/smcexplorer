@@ -10,11 +10,11 @@ A Linux file manager that feels at home if you know Windows File Explorer: tabs,
 
 ## Install
 
-1. Download [smcexplorer_0.7.0_all.deb](docs/downloads/smcexplorer_0.7.0_all.deb).
+1. Download [smcexplorer_0.7.1_all.deb](docs/downloads/smcexplorer_0.7.1_all.deb).
 2. Double-click it and choose Install, or run this in the folder that holds it:
 
    ```sh
-   sudo apt install ./smcexplorer_0.7.0_all.deb
+   sudo apt install ./smcexplorer_0.7.1_all.deb
    ```
 
 It needs Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Your current file manager stays installed.
@@ -51,6 +51,7 @@ python3 -m unittest discover tests     # test the file handling
 python3 tests/dialogs.py               # check that no window cuts off its text
 python3 tests/shots.py /tmp/shots      # drive the real window and take pictures (uses throwaway files)
 python3 tests/features.py /tmp/more   # the same for renaming, tabs, side by side and what's using space
+python3 tests/drag.py                  # drag files with a real mouse pointer in every view (needs xdotool)
 python3 tests/network_window.py /tmp/n # the window on real shares; see the top of the file
 packaging/build-deb.sh                 # needs python3-reportlab and fonts-dejavu
 ```
@@ -59,7 +60,7 @@ packaging/build-deb.sh                 # needs python3-reportlab and fonts-dejav
 
 ### Releasing a new version
 
-Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.7.0` and the .deb attached under its own name; **Update now** in the app needs that file. Everyone is told once the release is out. The tests check that the numbers match.
+Change the number in `smcexplorer/__init__.py`, `docs/index.html` and this file, run `packaging/build-deb.sh`, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.7.1` and the .deb attached under its own name; **Update now** in the app needs that file. Everyone is told once the release is out. The tests check that the numbers match.
 
 ## Contact
 

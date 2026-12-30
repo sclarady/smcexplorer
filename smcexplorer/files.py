@@ -396,11 +396,13 @@ class FileView:
         drag = QDrag(self)
         drag.setMimeData(mime_of([e.path for e in chosen]))
         drag.setPixmap(icons.pixmap(*icons.look_of(chosen[0], self.app.dirs), size=48, ratio=self.app.devicePixelRatioF()))
+        self.app.toast.hide()                   # it would take a drop that lands on it
         A = Qt.DropAction
         drag.exec(A.CopyAction | A.MoveAction, A.CopyAction)
 
     def dragEnterEvent(self, event):
         if paths_in(event.mimeData()):
+            self.app.toast.hide()               # for drags from another window
             event.acceptProposedAction()
 
     def _aim(self, event):
@@ -512,7 +514,7 @@ class Icons(FileView, QListView):
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setMovement(QListView.Movement.Static)
         self.setDragEnabled(True)               # Static turned it off
-        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)    # and this, while the list itself still says it takes drops
         self.setGridSize(self.itemDelegate().cell())
 
     def resizeEvent(self, event):

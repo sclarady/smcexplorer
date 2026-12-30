@@ -12,7 +12,7 @@ install -m755 packaging/smcexplorer "$root/usr/bin/smcexplorer"
 install -m755 packaging/as-root "$root/usr/lib/smcexplorer/as-root"
 install -m644 packaging/io.github.sclarady.smcexplorer.policy "$root/usr/share/polkit-1/actions/"
 install -m644 README.md packaging/copyright "$root/usr/share/doc/smcexplorer/"
-printf "smcexplorer (%s) stable; urgency=low\n\n  * Open files and folders as root, make ZIP files with a password, and use a picture as the background.\n\n -- Shawn M. Clarady <tuxsync@outlook.com>  Tue, 29 Dec 2026 12:30:00 -0500\n" "$version" | gzip -9n > "$root/usr/share/doc/smcexplorer/changelog.gz"
+printf "smcexplorer (%s) stable; urgency=low\n\n  * Drag and drop works in every view, and both sides change view together.\n\n -- Shawn M. Clarady <tuxsync@outlook.com>  Tue, 29 Dec 2026 23:45:00 -0500\n" "$version" | gzip -9n > "$root/usr/share/doc/smcexplorer/changelog.gz"
 chmod 644 "$root/usr/share/doc/smcexplorer/changelog.gz"
 python3 packaging/build-guide.py "$version" docs/SMC-Explorer-User-Guide.pdf
 install -m644 docs/SMC-Explorer-User-Guide.pdf "$root/usr/share/smcexplorer/"
