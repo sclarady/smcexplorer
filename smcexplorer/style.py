@@ -69,6 +69,15 @@ QTabBar { background: transparent; border: 0; }
 QTabBar::tab { background: transparent; color: %(ink)s; padding: 0 4px 0 10px; height: 36px; min-width: 60px;
   max-width: 220px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 3px; }
 QTabBar::tab:selected { background: %(bar)s; font-weight: 600; } QTabBar::tab:hover:!selected { background: %(hov)s; }
+QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid %(dim)s; border-radius: 3px; background: %(pane)s; }
+QCheckBox::indicator:checked { border-color: %(acc)s; image: url(%(check)s); } QCheckBox::indicator:indeterminate { image: url(%(part)s); }
+QCheckBox::indicator:focus { border: 2px solid %(acc)s; } QCheckBox::indicator:disabled { border-color: %(line)s; }
+QCheckBox:disabled { color: %(off)s; } QComboBox:disabled { color: %(dim)s; }
+QTabBar#sheets::tab { padding: 0 14px; height: 32px; min-width: 40px; margin-right: 2px; border: 1px solid transparent; border-bottom: 0; }
+QTabBar#sheets::tab:selected { background: %(pane)s; border-color: %(line)s; }
+QTabBar#sheets::tab:focus { color: %(acc)s; }
+#sheet { background: %(pane)s; border: 1px solid %(line)s; border-radius: 6px; border-top-left-radius: 0; }
+#sheetArea, #sheetBody { background: transparent; border: 0; }
 QListWidget#side { background: %(side)s; border: 0; border-right: 1px solid %(line)s; padding: 6px; outline: 0; }
 QListWidget#side::item { border-radius: 6px; padding: 5px 6px; color: %(ink)s; }
 QListWidget#side::item:hover { background: %(hov)s; } QListWidget#side::item:selected { background: %(sel)s; }
@@ -140,7 +149,7 @@ def _marks(c):
     if _folder is None:
         _folder = tempfile.TemporaryDirectory(prefix="smc-explorer-")
     out = {}
-    for name, path in (("up", "M5 12l5-5 5 5"), ("down", "M5 8l5 5 5-5"), ("check", "M4 10l4 4 8-9")):
+    for name, path in (("up", "M5 12l5-5 5 5"), ("down", "M5 8l5 5 5-5"), ("check", "M4 10l4 4 8-9"), ("part", "M5 10h10")):
         file = os.path.join(_folder.name, f"{name}-{c['acc'][1:]}.png")
         if not os.path.exists(file):
             icons._draw(f'<path fill="none" stroke="{c["acc"]}" stroke-width="2" d="{path}"/>', 20, 28, 1).save(file)

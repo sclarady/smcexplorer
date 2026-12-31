@@ -52,6 +52,17 @@ class _Task(QRunnable):
 
 
 def background(work, done=None, failed=None, pool=None):
+    """Runs work on another thread, then done(result) or failed(error) in the window. If that window has been closed
+    and thrown away by then, nobody is waiting for the answer any more."""
+    def quiet(act):
+        def tell(what):
+            try:
+                act(what)
+            except RuntimeError as e:
+                if "has been deleted" not in str(e):
+                    raise
+        return act and tell
+    done, failed = quiet(done), quiet(failed)
     (pool or QThreadPool.globalInstance()).start(_Task(work, done, failed))
 
 

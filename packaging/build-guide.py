@@ -130,6 +130,22 @@ p("Open a terminal in a folder", h1)
 p("Right-click a folder, or an empty part of the window, and choose <b>Open terminal here</b>. <b>Shift+F4</b> does the same.")
 story.append(PageBreak())
 
+p("Properties", h1)
+p("Right-click a file or folder and choose <b>Properties</b>, or press <b>Alt+Enter</b>. It has these pages:")
+points("<b>General</b>: type, size and dates. For a folder you can change its icon and color here.",
+       "<b>Permissions</b>: who can open and change it. For a folder you can change everything inside at the same time. Ctrl+Z takes it back.",
+       "<b>Checksums</b>: checks that a download arrived complete. Folders don't have this page.",
+       "<b>Details</b>: the camera and date of a photo, the length and artist of a song, the pages of a PDF, and more.")
+p("Run a file as a program", h2)
+picture("permissions.png", 3.5, "AppImages and scripts can't run until you allow it.")
+p("Tick <b>Allow executing file as a program</b> and press <b>OK</b>. Then double-click the file and choose <b>Run</b>. Only do this for files "
+  "you trust, because a program can do anything you can do on this computer.")
+story.append(PageBreak())
+p("Check a download", h2)
+p("Many download pages show a long code called a checksum, often SHA-256. Copy it, open <b>Checksums</b> in Properties and paste it in.")
+picture("checksums.png", 3.7, "Green means the file is exactly the one the code belongs to. Red means you should download it again.")
+story.append(PageBreak())
+
 p("Find what's filling a drive", h1)
 p("Right-click a drive or a folder and choose <b>What's using space</b>. It is also in the <b>…</b> menu. Adding up a full drive can take a few minutes.")
 picture("space.png", 4.7, "Double-click a folder to look inside it. Biggest files lists single files from the whole drive or folder.")

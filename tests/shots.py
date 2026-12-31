@@ -603,6 +603,8 @@ at = v.visualRect(w.pane().model.index(w.pane().model.where[P("Garden")[0]], 0))
 QTest.mouseClick(v.viewport(), Qt.MouseButton.LeftButton, pos=at)
 QTest.mouseDClick(v.viewport(), Qt.MouseButton.LeftButton, pos=at)
 wait(500)
+left = [x for x in gapp.allWidgets() if isinstance(x, parts.Dialog)]
+check(f"closed dialogs are gone {left}", not left)
 check("double click opens a new tab", w.tabs.count() == tabs + 1 and w.pane().path == P("Garden")[0] and here.path == core.HOME)
 w.close_tab(w.tabs.currentIndex())
 other = gui.open_window()

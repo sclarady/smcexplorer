@@ -598,6 +598,8 @@ class Job:
                     self.made.append(restore(step[1]))
                 elif step[0] == "mkdir":
                     os.makedirs(step[1], exist_ok=True)
+                elif step[0] == "mode":
+                    os.chmod(step[1], step[2])
                 elif step[0] == "move":
                     now, was = step[1], step[2]
                     os.makedirs(os.path.dirname(was), exist_ok=True)

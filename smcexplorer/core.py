@@ -591,6 +591,18 @@ def open_terminal(folder):
                      stderr=subprocess.DEVNULL)
 
 
+def run_file(path, in_terminal=False):
+    """Runs a file as a program, in its own folder. In a terminal, the window stays until Enter is pressed."""
+    words = [path]
+    if in_terminal:
+        name = terminal()
+        script = '"$0"; code=$?; echo; if [ $code -ne 0 ]; then echo "It ended with error $code."; fi; printf "Press Enter to close this window. "; read _'
+        words = [name, *(["--"] if os.path.basename(name) == "gnome-terminal" else ["-x"] if os.path.basename(name) in ("xfce4-terminal", "mate-terminal")
+                         else ["-e"]), "sh", "-c", script, path]
+    subprocess.Popen(words, cwd=os.path.dirname(path), start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, **STARTING)
+
+
 class Space:
     """How much room everything below a folder takes, without leaving its drive. Reads only names and sizes."""
 

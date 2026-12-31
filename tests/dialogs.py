@@ -29,6 +29,11 @@ def look(name, act):
     def check():
         global bad
         box = app.activeModalWidget()
+        if name.endswith("Checksums"):
+            for _, button in box.sums.values():
+                button.click()
+            box.paste.setText("0" * 64)
+            QTest.qWait(500)
         box.resize(box.width(), box.height() - 60)      # as a desktop might; it must refuse to go too small
         QTest.qWait(150)
         for each in box.findChildren(QLabel):
@@ -49,6 +54,11 @@ def look(name, act):
 look("about", w.about)
 look("about-checking", lambda: w.about(True))
 look("properties", w.properties)
+from smcexplorer import core, props  # noqa: E402
+script = Path(home, "A script with quite a long name.sh")
+script.write_text("#!/bin/sh\n")
+for page in ("Permissions", "Checksums", "Details"):
+    look("properties-" + page, lambda: props.Properties(w, [core.make_entry(str(script), script.name, w.settings)], page).exec())
 look("options", lambda: parts.Options(w).exec())
 look("connect", lambda: parts.Connect(w, "smb://x/y", "me", "This computer wants a user name and password.").exec())
 look("open-with", lambda: parts.OpenWith(w, [str(Path(home, "A file with a really long name that goes on.txt"))], []).exec())

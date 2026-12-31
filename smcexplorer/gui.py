@@ -14,10 +14,11 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QInputD
                              QMessageBox, QProgressBar, QPushButton, QSplitter, QStackedWidget, QTabBar, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import __version__, archives, core, icons, network, ops, root, style, updates
+from . import __version__, archives, core, facts, icons, network, ops, root, style, updates
 from .extras import RenameMany, SpaceWindow
 from .files import SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
-from .parts import Address, Computer, Connect, Dialog, Lock, Network, OpenWith, Options, Preview, Properties, Runner, Side, Toast, Update, choose_icon, label, row, swatches
+from .parts import Address, Computer, Connect, Dialog, Lock, Network, OpenWith, Options, Preview, Runner, Side, Toast, Update, choose_icon, label, row, swatches
+from .props import Properties
 
 WEBSITE = "https://sclarady.github.io/smcexplorer/"
 GUIDE = "SMC-Explorer-User-Guide.pdf"
@@ -1149,13 +1150,47 @@ class Window(QWidget):
         for e in chosen:
             if e.broken:
                 self.toast.say(f"“{e.name}” points to something that's no longer there.")
-            elif not e.folder and not self.open_file(e.path):
+            elif not e.folder and not self.run_program(e) and not self.open_file(e.path):
                 self.toast.say(f"No app is set up to open “{e.name}”. Try right-click, Open with.")
         if len(folders) == 1 and (here or not self.settings["new_tabs"] or len(self.holder().panes) > 1):
             self.go(folders[0].path)
         else:
             for e in folders:
                 self.new_tab(e.path)
+
+    def run_program(self, e):
+        """For a file that can run as a program: asks what to do with it. False when it should just be opened, like any other."""
+        kind = "" if root.active else facts.program(e.path)
+        if not kind:
+            return False
+        if not os.access(e.path, os.X_OK):
+            if kind == "script" or self.likely_apps(e.path)[1]:
+                return False                        # a script opens in the text editor, as it always did
+            box = QMessageBox(QMessageBox.Icon.Question, "Run program", f"“{e.name}” is a program, but it isn't allowed to run yet.", parent=self)
+            box.setInformativeText("If you trust it, open its permissions and tick “Allow executing file as a program”.")
+            show = box.addButton("Open permissions", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is show:
+                Properties(self, [e], "Permissions").exec()
+            return True
+        box = QMessageBox(QMessageBox.Icon.Question, "Run program", f"Do you want to run “{e.name}”?", parent=self)
+        box.setInformativeText("It can do anything you can do on this computer, so only run it if you trust where it came from.")
+        run = box.addButton("Run", QMessageBox.ButtonRole.AcceptRole)
+        shown = box.addButton("Run in a terminal", QMessageBox.ButtonRole.AcceptRole) if core.terminal() else None
+        view = box.addButton("Open to read", QMessageBox.ButtonRole.ActionRole) if kind == "script" else None
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is view and view:
+            return False
+        if box.clickedButton() in (run, shown):
+            try:
+                core.run_file(e.path, box.clickedButton() is shown)
+            except OSError as error:
+                self.trouble(f"“{e.name}” couldn't be started." if not isinstance(error, PermissionError) else
+                             f"“{e.name}” couldn't be started. The drive it's on may not allow running programs. Try copying it to your home folder.")
+        return True
 
     # ---------------------------------------------------------------- menus
     def live_menu(self, fill):

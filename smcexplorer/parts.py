@@ -43,6 +43,12 @@ class Dialog(QDialog):
     don't follow, so the smallest size is worked out and set here."""
     WIDTH = 0
 
+    def exec(self):
+        try:
+            return super().exec()
+        finally:
+            self.deleteLater()      # closed ones used to pile up, hidden, and Qt could crash when it restyled them all
+
     def fit(self):
         self.ensurePolished()
         for w in self.findChildren(QWidget):
@@ -685,8 +691,8 @@ class OpenWith(Dialog):
             return
         found = core.read_app(path, "file:" + path) if path.endswith(".desktop") else core.command(shlex.quote(path))
         if not found:
-            self.app.trouble("That file isn't set up to run as a program. For an AppImage, open its Properties in Dolphin, "
-                             "choose Permissions, and allow running it.")
+            self.app.trouble("That file isn't set up to run as a program. For an AppImage, right-click it, choose Properties, "
+                             "then Permissions, and tick Allow executing file as a program.")
             return
         self.picked = found
         self.accept()
@@ -1394,113 +1400,3 @@ class Toast(QFrame):
     def place(self):
         self.adjustSize()
         self.move((self.parent().width() - self.width()) // 2, self.parent().split.geometry().bottom() - self.height() - 16)
-
-
-class Properties(Dialog):
-    WIDTH = 430
-
-    def draw(self):
-        look = icons.look_of(self.chosen[0], self.app.dirs)
-        self.image.setIcon(icons.plain(icons.pixmap(*look, size=64, ratio=self.app.devicePixelRatioF())))
-
-    def __init__(self, app, chosen):
-        super().__init__(app)
-        self.setWindowTitle("Properties")
-        self.stop = False
-        e = chosen[0] if len(chosen) == 1 else None
-        grid = QGridLayout(self)
-        grid.setContentsMargins(24, 22, 24, 18)
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(9)
-        grid.setColumnMinimumWidth(1, 280)
-        self.app, self.chosen = app, chosen
-        drives = {d.mount for d in app.drives}
-        self.image = QToolButton()
-        self.image.setIconSize(QSize(64, 64))
-        grid.addWidget(self.image, 0, 0)
-        self.draw()
-        if all(x.folder and not x.trashed and x.path not in drives for x in chosen):
-            self.image.setObjectName("change")
-            self.image.setText("Change icon")
-            self.image.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            self.image.setToolTip("Click to choose a different icon")
-            self.image.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.image.clicked.connect(lambda: (choose_icon(app, chosen, self), self.draw()))
-        else:
-            self.image.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            self.image.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        grid.addWidget(label(breakable(e.name) if e else f"{core.count_text(len(chosen))} selected", "title", True), 0, 1)
-
-        def fact(k, v):
-            n = grid.rowCount()
-            grid.addWidget(label(k, "dim"), n, 0, Qt.AlignmentFlag.AlignTop)
-            out = label(v, wrap=True)
-            out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            grid.addWidget(out, n, 1)
-            return out
-        if e:
-            fact("Type", core.type_text(e))
-            fact("Location", breakable(os.path.dirname(e.trashed.original if e.trashed else e.path)))
-            if e.link:
-                try:
-                    fact("Links to", breakable(os.readlink(e.path)))
-                except OSError:
-                    pass
-        size = fact("Size", "Adding it up…")
-        if e:
-            try:
-                import grp
-                import pwd
-                import stat
-                st = os.stat(e.path)
-                fact("Modified", core.date_text(st.st_mtime))
-                fact("Last opened", core.date_text(st.st_atime))
-
-                def who(call, key):
-                    try:
-                        return call(key)[0]
-                    except KeyError:
-                        return str(key)
-                fact("Owner", f"{who(pwd.getpwuid, st.st_uid)} (group {who(grp.getgrgid, st.st_gid)})")
-                can = [w for w, bit in (("open", os.R_OK), ("change", os.W_OK)) if os.access(e.path, bit)]
-                fact("You can", " and ".join(can) + " it" if can else "not open or change it")
-                fact("Permissions", stat.filemode(st.st_mode))
-            except OSError:
-                pass
-
-        def add_up():
-            total = files = folders = 0
-            for item in chosen:
-                if not item.folder or item.link:
-                    total, files = total + item.size, files + 1
-                    continue
-                for where, dirs, names in os.walk(item.path):
-                    folders += len(dirs)
-                    for n in names:
-                        if self.stop:
-                            return None
-                        try:
-                            total += os.lstat(os.path.join(where, n)).st_size
-                            files += 1
-                        except OSError:
-                            pass
-            return total, files, folders
-
-        def show(result):
-            if result and not self.stop:
-                total, files, folders = result
-                size.setText(core.size_text(total) + (f" ({total:,} bytes)" if total >= 1000 else "") + (
-                    "" if e and not e.folder else f"\n{core.count_text(files, 'file')}, {core.count_text(folders, 'folder')}"))
-                self.fit()
-        self.finished.connect(lambda: setattr(self, "stop", True))
-        background(add_up, show)
-        painted = [x for x in chosen if x.folder and not x.trashed]
-        if painted:
-            n = grid.rowCount()
-            grid.addWidget(label("Folder color", "dim"), n, 0, Qt.AlignmentFlag.AlignTop)
-            grid.addLayout(swatches(app, painted, after=self.draw), n, 1)
-        done = QPushButton("Close")
-        done.clicked.connect(self.accept)
-        done.setDefault(True)
-        grid.addLayout(row(None, done), grid.rowCount(), 0, 1, 2)
-        done.setFocus()
