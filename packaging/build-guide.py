@@ -81,8 +81,8 @@ p("This PC and drives", h2)
 p("<b>This PC</b> shows every drive and how full it is. A drive that isn't open yet, such as a Windows drive, says “click to "
   "open”. Linux may ask for your password.")
 picture("this-pc.png", 6.2, "A red bar means a drive is nearly full. Drive letters can be turned on in the View menu.")
-p("Before you unplug a USB drive, right-click it in the sidebar and choose <b>Safely remove</b>. Wait until it says you can "
-  "unplug it.")
+p("Right-click a drive for a new window, its icon or its <b>Properties</b>. Before you unplug a USB drive, choose <b>Safely remove</b> there "
+  "and wait until it says you can unplug it.")
 story.append(PageBreak())
 
 p("Working with files", h1)
@@ -208,6 +208,9 @@ p("Right-click a folder, choose <b>Properties</b>, then click its icon. Pick one
   "to normal</b> removes it. You can also select several folders and use <b>Change icon</b> in the right-click menu.")
 picture("chooser.png", 4.3, "Symbols use the folder's color. Picking a new color replaces a picture with a colored folder.")
 story.append(PageBreak())
+p("Drive icons", h2)
+p("Right-click a drive and choose <b>Change drive icon</b>. Pick a color and click an icon, or use your own picture. A USB stick keeps its "
+  "icon when you plug it in again.")
 p("Views and themes", h2)
 p("The <b>View</b> menu has eight ways to show files. It also turns hidden files, file name extensions and drive letters on or "
   "off. The light and dark themes are in <b>Options</b>.")

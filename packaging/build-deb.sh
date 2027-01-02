@@ -12,7 +12,7 @@ install -m755 packaging/smcexplorer "$root/usr/bin/smcexplorer"
 install -m755 packaging/as-root "$root/usr/lib/smcexplorer/as-root"
 install -m644 packaging/io.github.sclarady.smcexplorer.policy "$root/usr/share/polkit-1/actions/"
 install -m644 README.md packaging/copyright "$root/usr/share/doc/smcexplorer/"
-printf "smcexplorer (%s) stable; urgency=low\n\n  * Properties has Permissions, Checksums and Details, and files can be allowed to run as programs.\n\n -- Shawn M. Clarady <tuxsync@outlook.com>  Wed, 30 Dec 2026 20:30:00 -0500\n" "$version" | gzip -9n > "$root/usr/share/doc/smcexplorer/changelog.gz"
+printf "smcexplorer (%s) stable; urgency=low\n\n  * Drives have Properties, icons that can be changed, and Open in new window.\n\n -- Shawn M. Clarady <tuxsync@outlook.com>  Sat, 02 Jan 2027 02:15:00 -0500\n" "$version" | gzip -9n > "$root/usr/share/doc/smcexplorer/changelog.gz"
 chmod 644 "$root/usr/share/doc/smcexplorer/changelog.gz"
 python3 packaging/build-guide.py "$version" docs/SMC-Explorer-User-Guide.pdf
 install -m644 docs/SMC-Explorer-User-Guide.pdf "$root/usr/share/smcexplorer/"

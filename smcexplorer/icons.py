@@ -76,6 +76,20 @@ WHOLE = {
     "drive": '<rect opacity=".2" x="4" y="13" width="40" height="25" rx="3"/><rect fill="{c}" x="4" y="12" width="40" '
              'height="25" rx="3"/><rect fill="#fff" opacity=".2" x="4" y="12" width="40" height="13" rx="3"/><circle '
              'cx="37" cy="31" r="2" fill="#7dff9b"/><path stroke="#fff" stroke-width="2" opacity=".7" d="M10 31h14"/>',
+    "bay": '<rect opacity=".2" x="4" y="11" width="40" height="29" rx="3"/><rect fill="{c}" x="4" y="10" width="40" height="29" rx="3"/>'
+           '<rect fill="#fff" opacity=".2" x="4" y="10" width="40" height="5" rx="2.500"/>',
+    "usb": '<rect opacity=".2" x="15" y="18" width="18" height="28" rx="4"/><rect fill="#b9bec7" x="17.500" y="4" width="13" height="15" rx="1"/>'
+           '<path fill="#5b6470" d="M20.500 8h2.500v4h-2.500zM25 8h2.500v4H25z"/><rect fill="{c}" x="15" y="17" width="18" height="28" rx="4"/>'
+           '<rect fill="#fff" opacity=".25" x="15" y="17" width="18" height="7" rx="3.500"/><circle cx="24" cy="38" r="2" fill="#fff" opacity=".8"/>',
+    "card": '<path opacity=".2" d="M12 5h17l8 8v31c0 1.100-.9 2-2 2H12c-1.100 0-2-.9-2-2V7c0-1.100.9-2 2-2z"/><path fill="{c}" d="M12 4h17l8 8v31'
+            'c0 1.100-.9 2-2 2H12c-1.100 0-2-.9-2-2V6c0-1.100.9-2 2-2z"/><path fill="#ffd76a" d="M14 8h3v7h-3zM19 8h3v7h-3zM24 8h3v7h-3z"/>'
+            '<rect fill="#fff" opacity=".85" x="14" y="22" width="19" height="17" rx="1.500"/>',
+    "disc": '<circle opacity=".2" cx="24" cy="25" r="20"/><circle fill="{c}" cx="24" cy="24" r="20"/><path fill="#fff" opacity=".35" '
+            'd="M24 24L12 8a20 20 0 0 1 12-4zM24 24l12 16a20 20 0 0 1-12 4z"/><circle fill="#fff" cx="24" cy="24" r="6.500"/>'
+            '<circle fill="#5b6470" cx="24" cy="24" r="3"/>',
+    "server": '<rect opacity=".2" x="8" y="5" width="32" height="40" rx="3"/><rect fill="{c}" x="8" y="4" width="32" height="40" rx="3"/>'
+              '<path stroke="#fff" stroke-width="2" opacity=".55" d="M8 17.500h32M8 30.500h32"/><path stroke="#fff" stroke-width="2.500" '
+              'd="M13 11h12M13 24h12M13 37h12"/><path fill="#7dff9b" d="M33 9h3v4h-3zM33 22h3v4h-3zM33 35h3v4h-3z"/>',
     "trash": '<rect opacity=".2" width="30" height="35" x="9" y="10" rx="2"/><rect fill="#8e8e8e" width="30" '
              'height="35" x="9" y="9" rx="2"/><rect fill="#9f9f9f" width="12" height="4" x="18" y="4"/><rect '
              'fill="#a9a9a9" width="36" height="8" x="6" y="6" rx="2"/><path opacity=".35" fill="none" stroke="#000" '
@@ -95,6 +109,21 @@ CHOICES = {  # the ready-made symbols offered for folders
     "music": "Music", "video": "Video", "star": "Star", "heart": "Heart", "person": "Person", "work": "Work", "book": "Book",
     "lock": "Lock", "mail": "Mail", "cloud": "Cloud", "car": "Car", "game": "Games", "cube": "3D models", "code": "Code",
     "gear": "Settings", "paw": "Pets", "grid": "Table", "zip": "Compressed"}
+DRIVES = {"drive": "Drive", "usb": "USB stick", "card": "Memory card", "disc": "Disc", "server": "Server", "net": "Network", "tux": "Linux"}
+
+
+def drive_choice(value):
+    """(shape, color, symbol) for the icon somebody chose for a drive, or None if it isn't there or no longer can be used."""
+    if value.startswith("drive:"):
+        shape, _, rest = value[6:].partition(":")
+        symbol, _, color = rest.partition(":")
+        if (shape in DRIVES or shape == "bay" and symbol in CHOICES) and color in COLORS:
+            return shape, COLORS[color][0], symbol if shape == "bay" else ""
+    elif value and usable(value):
+        return "picture", value, ""
+    return None
+
+
 TOOLS = {
     "back": "M16 10H4M9 5l-5 5 5 5", "fwd": "M4 10h12M11 5l5 5-5 5", "up": "M10 16V4M5 9l5-5 5 5",
     "refresh": "M16 10a6 6 0 1 1-2-4.500M16 3v4h-4",
@@ -140,7 +169,7 @@ MENU = {  # the picture beside each line of a menu
     "Open terminal here": "terminal", "What's using space…": "pie", "Always open with": "all", "Rename them all…": "rename",
     "Duplicate tab": "tab", "Close tab": "x", "Close other tabs": "x", "Reopen closed tab": "undo",
     "Rename": "rename", "Move to Trash": "delete", "Delete for good…": "delete", "Empty Trash…": "delete", "Restore": "restore",
-    "Folder color": "color", "Back to normal": "undo", "Change icon…": "image", "Pin to sidebar": "pin", "Unpin from sidebar": "pin",
+    "Folder color": "color", "Back to normal": "undo", "Change icon…": "image", "Change drive icon…": "image", "Pin to sidebar": "pin", "Unpin from sidebar": "pin",
     "Properties": "info", "New": "new", "Folder": "new", "Text file": "text", "Document": "file", "Undo": "undo", "View": "view",
     "Sort": "sort", "Refresh": "refresh", "Select all": "all", "Select none": "none", "Invert selection": "invert", "Options": "options",
     "Connect to a shared folder…": "net", "Connect": "net", "Disconnect": "eject", "Remove from this list": "x", "Safely remove": "eject",
@@ -250,6 +279,8 @@ def pixmap(shape, color="", symbol="", link=False, size=24, ratio=1.0):
         body = FILE.format(c=color) + SYMBOLS[symbol].format(g="#fff")
     else:
         body = WHOLE[shape].format(c=color or "#5b6470")
+        if symbol:
+            body += f'<g transform="translate(-4.8 -7.8) scale(1.2)">{SYMBOLS[symbol].format(g="#fff")}</g>'
     return _draw(body + (SYMBOLS["link"] if link else ""), 48, size, ratio)
 
 

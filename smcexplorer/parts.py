@@ -7,8 +7,8 @@ import time
 
 from PyQt6.QtCore import QEvent, QObject, QSize, QStringListModel, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QImageReader, QPainter, QPixmap
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                             QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                             QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea,
                              QSizePolicy, QSlider, QStackedLayout, QToolButton, QVBoxLayout, QWidget)
 
 from . import __version__, archives, core, icons, network, ops, root, updates
@@ -254,12 +254,12 @@ class Side(QListWidget):
         add("This PC", core.PC, ("pc",))
         for d in app.drives:
             if not d.network:
-                add(d.title(s["letters"]), d.mount, drive_look(d), d, True)
+                add(d.title(s["letters"]), d.mount, drive_look(d, s), d, True)
         if not root.active:
             add("Network", core.NET, ("net",))
         for d in app.drives:
             if d.network:
-                add(d.name, d.mount, ("folder", "violet"), d, True)
+                add(d.name, d.mount, drive_look(d, s) if d.key() in s["drive_icons"] else ("folder", "violet"), d, True)
         rule()
         add("Trash", core.TRASH, ("trash",))
         self.mark()
@@ -278,22 +278,21 @@ class Side(QListWidget):
             return
         path, drive, app = item.data(PATH), item.data(DRIVE), self.app
         rows = []
-        if drive and not drive.mount:
-            rows.append(("Open", lambda: app.open_drive(drive)))
+        if drive:
+            rows += app.drive_rows(drive)
         elif path:
-            rows += [("Open", lambda: app.go(path)), ("Open in new tab", lambda: app.new_tab(path))]
-        if drive and drive.removable and drive.mount and drive.device:
-            rows.append(("Safely remove", lambda: app.eject(drive)))
-        if drive and drive.network and ops.share_of(drive.mount):
-            rows.append(("Disconnect", lambda: app.disconnect_from(drive)))
-        if path and path not in core.SPECIAL:
-            rows.append(("What's using space…", lambda: app.space_in(path)))
+            rows += [("Open", lambda: app.go(path)), ("Open in new tab", lambda: app.new_tab(path)),
+                     ("Open in new window", lambda: app.new_window(path))]
+            if path not in core.SPECIAL:
+                rows.append(("What's using space…", lambda: app.space_in(path)))
         if path == core.NET:
             rows.append(("Connect to a shared folder…", app.connect_to))
         if path in app.settings["pins"]:
             rows.append(("Unpin from sidebar", lambda: app.pin(path)))
         if path == core.TRASH:
             rows.append(("Empty Trash…", app.empty_trash))
+        if path and not drive and path not in core.SPECIAL:
+            rows.append(("Properties", lambda: app.properties_of(path)))
         if rows:
             app.pop_menu(rows, at=self.viewport().mapToGlobal(at))
 
@@ -328,7 +327,10 @@ class Side(QListWidget):
             self.app.drop(paths, path, moves)
 
 
-def drive_look(d):
+def drive_look(d, settings):
+    chosen = icons.drive_choice(str(settings["drive_icons"].get(d.key(), "")))
+    if chosen:
+        return chosen
     if d.network:
         return "net",
     return "drive", "#eb6637" if d.removable else "#2f79c9" if d.windows else "#5b6470"
@@ -423,6 +425,10 @@ class Computer(Cards):
         for path in [core.HOME, *app.dirs.values()]:
             b = card(icons.pixmap(*app.folder_look(path), size=38, ratio=ratio), core.place_name(path, []))
             b.clicked.connect(lambda _, p=path: app.go(p))
+            b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda at, p=path, b=b: app.pop_menu(
+                [("Open", lambda: app.go(p)), ("Open in new tab", lambda: app.new_tab(p)), ("Open in new window", lambda: app.new_window(p)),
+                 ("Properties", lambda: app.properties_of(p))], at=b.mapToGlobal(at)))
             own.append(b)
         self.fill([("Drives", [self.drive_card(d, spaces, ratio) for d in app.drives if not d.network], ""),
                    ("Network folders", [self.drive_card(d, spaces, ratio) for d in app.drives if d.network], ""),
@@ -444,13 +450,10 @@ class Computer(Cards):
             note = f"{core.size_text(free)} free of {core.size_text(total)}"
         else:
             note = f"{core.size_text(d.size)}, click to open" if not d.mount else "Connected" if d.network else "Not responding"
-        b = card(icons.pixmap(*drive_look(d), size=48, ratio=ratio), name, note, bar)
+        b = card(icons.pixmap(*drive_look(d, app.settings), size=48, ratio=ratio), name, note, bar)
         b.clicked.connect(lambda: app.go(d.mount) if d.mount else app.open_drive(d))
-        if d.mount:
-            b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            b.customContextMenuRequested.connect(lambda at: app.pop_menu(
-                [("Open", lambda: app.go(d.mount)), ("Open in new tab", lambda: app.new_tab(d.mount)),
-                 ("What's using space…", lambda: app.space_in(d.mount))], at=b.mapToGlobal(at)))
+        b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        b.customContextMenuRequested.connect(lambda at: app.pop_menu(app.drive_rows(d), at=b.mapToGlobal(at)))
         return b
 
 
@@ -473,13 +476,10 @@ class Network(Cards):
         open_, urls = [], set()
         for d in app.drives:
             if d.network:
-                b = card(icons.pixmap("net", size=44, ratio=ratio), d.name, "Connected")
+                b = card(icons.pixmap(*drive_look(d, app.settings), size=44, ratio=ratio), d.name, "Connected")
                 b.clicked.connect(lambda _, d=d: app.go(d.mount))
-                if ops.share_of(d.mount):
-                    b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-                    b.customContextMenuRequested.connect(lambda at, d=d, b=b: app.pop_menu(
-                        [("Open", lambda: app.go(d.mount)), ("Disconnect", lambda: app.disconnect_from(d))],
-                        at=b.mapToGlobal(at)))
+                b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                b.customContextMenuRequested.connect(lambda at, d=d, b=b: app.pop_menu(app.drive_rows(d), at=b.mapToGlobal(at)))
                 open_.append(b)
                 urls.add(d.mount)
         saved = []
@@ -1207,6 +1207,78 @@ def choose_icon(app, chosen, parent):
         grid.addWidget(b, i // 8, i % 8)
     out.addLayout(grid)
 
+    mine, normal, cancel = own_picture(app, box, pick), QPushButton("Back to normal"), QPushButton("Cancel")
+    normal.setEnabled(any(e.icon for e in chosen))
+    normal.clicked.connect(lambda: pick(""))
+    cancel.clicked.connect(box.reject)
+    out.addLayout(row(mine, normal, None, cancel, gap=8))
+    mine.setFocus()
+    box.exec()
+
+
+def choose_drive_icon(app, drive, parent):
+    """Drive shapes and symbols in any color, or any picture, for one drive."""
+    box = Dialog(parent)
+    box.setWindowTitle("Change drive icon")
+    out = QVBoxLayout(box)
+    out.setContentsMargins(22, 18, 22, 16)
+    out.setSpacing(12)
+    out.addWidget(label(breakable(f"Icon for {drive.name}"), "title", True))
+    out.addWidget(label("Pick a color if you like, then click an icon.", "dim"))
+    now = drive_look(drive, app.settings)
+    color = [next((n for n, (c, _) in icons.COLORS.items() if c == now[1]), "blue") if len(now) > 1 else "blue"]
+    shown = {}
+
+    def pick(value):
+        app.set_drive_icon(drive, value)
+        box.accept()
+
+    def paint(name):
+        color[0] = name
+        for (shape, symbol), b in shown.items():
+            b.setIcon(icons.icon(shape, icons.COLORS[name][0], symbol))
+    colors, group = QHBoxLayout(), QButtonGroup(box)
+    colors.setSpacing(4)
+    for name, (c, _) in icons.COLORS.items():
+        b = QToolButton()
+        b.setObjectName("swatch")
+        b.setCheckable(True)
+        b.setChecked(name == color[0])
+        b.setIcon(icons.icon("drive", c))
+        b.setIconSize(QSize(28, 28))
+        b.setToolTip(name.capitalize())
+        b.setAccessibleName(f"{name.capitalize()} drive")
+        b.clicked.connect(lambda _, n=name: paint(n))
+        group.addButton(b)
+        colors.addWidget(b)
+    colors.addStretch(1)
+    out.addLayout(colors)
+    grid = QGridLayout()
+    grid.setSpacing(4)
+    choices = [(shape, "", words) for shape, words in icons.DRIVES.items()] + [("bay", s, words) for s, words in icons.CHOICES.items() if s not in ("", "zip")]
+    for i, (shape, symbol, words) in enumerate(choices):
+        b = shown[shape, symbol] = QToolButton()
+        b.setObjectName("swatch")
+        b.setCheckable(True)
+        b.setChecked(now[0] == shape and (now[2] if len(now) > 2 else "") == symbol)
+        b.setIconSize(QSize(48, 48))
+        b.setToolTip(words)
+        b.setAccessibleName(words)
+        b.clicked.connect(lambda _, a=shape, s=symbol: pick(f"drive:{a}:{s}:{color[0]}"))
+        grid.addWidget(b, i // 8, i % 8)
+    paint(color[0])
+    out.addLayout(grid)
+    mine, normal, cancel = own_picture(app, box, pick), QPushButton("Back to normal"), QPushButton("Cancel")
+    normal.setEnabled(drive.key() in app.settings["drive_icons"])
+    normal.clicked.connect(lambda: pick(""))
+    cancel.clicked.connect(box.reject)
+    out.addLayout(row(mine, normal, None, cancel, gap=8))
+    mine.setFocus()
+    box.exec()
+
+
+def own_picture(app, box, pick):
+    """The button that makes an icon from any picture, and gives pick its name."""
     def browse():
         kinds = " ".join(f"*.{t}" for t in sorted({bytes(t).decode() for t in QImageReader.supportedImageFormats()} |
                                                   {"svg", "svgz", "ico"}) if t != "pdf")
@@ -1219,15 +1291,10 @@ def choose_icon(app, chosen, parent):
                 app.trouble("That file isn't a picture that can be used. Try a PNG, JPG, SVG or ICO file.")
             except OSError as e:
                 app.trouble(ops.explain(e, path))
-    mine, normal, cancel = QPushButton("Use my own picture…"), QPushButton("Back to normal"), QPushButton("Cancel")
+    mine = QPushButton("Use my own picture…")
     mine.setObjectName("go")
     mine.clicked.connect(browse)
-    normal.setEnabled(any(e.icon for e in chosen))
-    normal.clicked.connect(lambda: pick(""))
-    cancel.clicked.connect(box.reject)
-    out.addLayout(row(mine, normal, None, cancel, gap=8))
-    mine.setFocus()
-    box.exec()
+    return mine
 
 
 def breakable(text):

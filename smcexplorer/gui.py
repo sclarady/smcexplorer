@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QInputD
 from . import __version__, archives, core, facts, icons, network, ops, root, style, updates
 from .extras import RenameMany, SpaceWindow
 from .files import SORTS, VIEWS, Details, Icons, Model, Thumbs, background, mime_of, paths_in
-from .parts import Address, Computer, Connect, Dialog, Lock, Network, OpenWith, Options, Preview, Runner, Side, Toast, Update, choose_icon, label, row, swatches
+from .parts import Address, Computer, Connect, Dialog, Lock, Network, OpenWith, Options, Preview, Runner, Side, Toast, Update, choose_drive_icon, choose_icon, label, row, swatches
 from .props import Properties
 
 WEBSITE = "https://sclarady.github.io/smcexplorer/"
@@ -944,7 +944,7 @@ class Window(QWidget):
         for d in self.drives:
             if d.mount == path:
                 from .parts import drive_look
-                return drive_look(d)
+                return drive_look(d, self.settings)
         name = os.path.basename(path)
         return icons.look_of(core.Entry(name, path, True, 0, 0, False,
                                         color=core.read_tag(path, core.COLOR, self.settings),
@@ -1087,14 +1087,56 @@ class Window(QWidget):
             self.show_where()
         background(core.drives, found, lambda _: self.side.rebuild())
 
-    def open_drive(self, drive):
+    def drive_at(self, path):
+        return next((d for d in self.drives if d.mount and d.mount == path), None)
+
+    def new_window(self, path):
+        open_window(path)
+
+    def drive_rows(self, d):
+        """The right-click menu of a drive, wherever it is shown."""
+        rows = [("Open", lambda: self.go(d.mount) if d.mount else self.open_drive(d)),
+                ("Open in new tab", lambda: self.new_tab(d.mount) if d.mount else self.open_drive(d, self.new_tab)),
+                ("Open in new window", lambda: self.new_window(d.mount) if d.mount else self.open_drive(d, self.new_window))]
+        if d.removable and d.mount and d.device:
+            rows.append(("Safely remove", lambda: self.eject(d)))
+        if d.network and ops.share_of(d.mount):
+            rows.append(("Disconnect", lambda: self.disconnect_from(d)))
+        if d.mount:
+            rows.append(("What's using space…", lambda: self.space_in(d.mount)))
+        return [*rows, ("Change drive icon…", lambda: choose_drive_icon(self, d, self)), ("Properties", lambda: self.properties_of(d.mount, d))]
+
+    def properties_of(self, path, drive=None):
+        """For a place rather than something selected: a drive, or a folder in the sidebar."""
+        drive = drive or self.drive_at(path)
+        try:
+            chosen = [core.make_entry(path, core.place_name(path, self.drives), self.settings)] if path and not (drive and drive.network) else []
+        except OSError as e:
+            return self.trouble(ops.explain(e, path))
+        Properties(self, chosen, drive=drive).exec()
+
+    def set_drive_icon(self, drive, value):
+        for w in windows:                               # all of them show it, and none puts the old one back when it saves
+            if value:
+                w.settings["drive_icons"][drive.key()] = value
+            else:
+                w.settings["drive_icons"].pop(drive.key(), None)
+            w.side.rebuild()
+            for pane in w.panes():
+                if pane.path in (core.PC, core.NET):
+                    pane.load()
+                w.name_tab(pane)
+            w.show_where()
+        self.settings.save()
+
+    def open_drive(self, drive, then=None):
         self.toast.say(f"Opening {drive.name}…")
 
         def opened(where):
             self.toast.hide()
             self.mounted = None
             self.check_drives()
-            self.go(where)
+            (then or self.go)(where)
         background(lambda: core.open_drive(drive.device), opened, lambda e: self.trouble(str(e)))
 
     def eject(self, drive):
@@ -1322,7 +1364,7 @@ class Window(QWidget):
                 add("What's using space…", lambda: self.space_in(pane.path))
                 if self.rootable(pane.path):
                     add("Open this folder as root", lambda: self.open_as_root(pane.path, True))
-                add("Properties", lambda: Properties(self, [self.entry_here()]).exec(), "Alt+Enter")
+                add("Properties", lambda: self.properties_of(pane.path), "Alt+Enter")
             menu.exec(at)
             return
         one = chosen[0] if len(chosen) == 1 else None
@@ -1382,10 +1424,6 @@ class Window(QWidget):
         menu.addSeparator()
         add("Properties", self.properties, "Alt+Enter")
         menu.exec(at)
-
-    def entry_here(self):
-        path = self.pane().path
-        return core.make_entry(path, core.place_name(path, self.drives), self.settings)
 
     def likely_apps(self, path):
         """(kind of file, the programs to suggest for it): the ones chosen before, then those that say they open it."""
@@ -2166,10 +2204,10 @@ class Window(QWidget):
 
     def properties(self):
         chosen = self.pane().selected()
-        if not chosen and self.pane().real():
-            chosen = [self.entry_here()]
         if chosen:
             Properties(self, chosen).exec()
+        elif self.pane().real():
+            self.properties_of(self.pane().path)
 
     # ---------------------------------------------------------------- updates, guide and About
     def look_for_update(self, tell=None):

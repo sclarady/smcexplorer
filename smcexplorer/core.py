@@ -45,7 +45,7 @@ def icons_dir():
 # ---------------------------------------------------------------- settings
 
 DEFAULTS = {"view": "details", "sort": "name", "descending": False, "hidden": False, "extensions": True,
-            "letters": False, "preview": True, "theme": "light", "frame": False, "pins": [], "colors": {}, "icons": {},
+            "letters": False, "preview": True, "theme": "light", "frame": False, "pins": [], "colors": {}, "icons": {}, "drive_icons": {},
             "geometry": "", "columns": [],
             "start": "home", "start_folder": "", "last": "", "new_tabs": False, "network": [], "opened_with": {}, "picture": "", "picture_strength": 25, "tabs": [], "tab": 0}
 
@@ -284,6 +284,16 @@ class Drive:
     size: int = 0
     network: bool = False
     windows: bool = False
+    uuid: str = ""
+    system: str = ""            # the file system, such as ext4
+
+    def key(self):
+        """What its chosen icon is kept under: the drive's own number, so it is known again in any USB port."""
+        return "system" if self.mount == "/" else self.uuid or (self.mount if self.network else self.device)
+
+    def kind(self):
+        return "Linux system drive" if self.mount == "/" else "Network folder" if self.network else "Windows drive" if self.windows else \
+            "Removable drive" if self.removable else "Drive in this computer"
 
     def title(self, letters=False):
         return f"{self.name} ({self.letter}:)" if letters and self.letter else self.name
@@ -335,7 +345,7 @@ def fingerprint():
 def _lsblk():
     try:
         done = subprocess.run(["lsblk", "-J", "-b", "-o", "PATH,LABEL,PARTLABEL,FSTYPE,SIZE,MOUNTPOINTS,RM,HOTPLUG,"
-                               "TYPE,PARTTYPE"], capture_output=True, text=True, timeout=10)
+                               "TYPE,PARTTYPE,UUID"], capture_output=True, text=True, timeout=10)
         return json.loads(done.stdout).get("blockdevices", [])
     except (OSError, ValueError, subprocess.SubprocessError):
         return []
@@ -350,6 +360,9 @@ def drives(blocks=None):
         for row in rows:
             out = removable or bool(row.get("rm")) or bool(row.get("hotplug"))
             points = [m for m in row.get("mountpoints") or [] if m]
+            if "/" in points:
+                found[0].device, found[0].uuid = row.get("path") or "", row.get("uuid") or ""
+                found[0].system, found[0].size = row.get("fstype") or "", int(row.get("size") or 0)
             if (row.get("fstype") in REAL and row.get("type") not in ("loop",) and row.get("path") not in seen
                     and (row.get("parttype") or "").lower() not in HIDDEN_PARTS and "/" not in points
                     and not any(m.startswith(("/boot", "/snap", "/var", "/usr", "/efi", "[")) for m in points)):
@@ -363,13 +376,13 @@ def drives(blocks=None):
                     label = label or "Home Drive"
                 if label.lower() in ("", "new volume", "local disk", "os"):
                     label = "Windows" if windows else f"{'USB Drive' if out else 'Drive'} ({size_text(size)})"
-                found.append(Drive(label, point, row["path"], "", out, size, windows=windows))
+                found.append(Drive(label, point, row["path"], "", out, size, windows=windows, uuid=row.get("uuid") or "", system=row["fstype"]))
             walk(row.get("children") or [], out)
 
     walk(_lsblk() if blocks is None else blocks)
     for point, kind_, source in mounts() if blocks is None else []:
         if kind_ in NETWORK and kind_ != "fuse.gvfsd-fuse" and not point.startswith(("/snap", "/var")):
-            found.append(Drive(os.path.basename(point) or source, point, "", network=True))
+            found.append(Drive(os.path.basename(point) or source, point, "", network=True, system=kind_))
     if blocks is None:
         from . import network
         found += [Drive(s.name, s.path, "", network=True) for s in network.connected()]

@@ -53,6 +53,8 @@ def look(name, act):
 
 look("about", w.about)
 look("about-checking", lambda: w.about(True))
+look("drive-icon", lambda: parts.choose_drive_icon(w, w.drives[0], w))
+look("drive-properties", lambda: w.properties_of("/"))
 look("properties", w.properties)
 from smcexplorer import core, props  # noqa: E402
 script = Path(home, "A script with quite a long name.sh")

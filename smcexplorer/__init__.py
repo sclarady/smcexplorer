@@ -1,3 +1,3 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """SMC Explorer: a Linux file manager that feels like Windows File Explorer."""
-__version__ = "0.8.0"
+__version__ = "0.9.0"

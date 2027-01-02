@@ -6,14 +6,17 @@ import pwd
 import stat
 
 from PyQt6.QtCore import QObject, QSize, Qt, QThreadPool, pyqtSignal
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QStackedLayout,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QStackedLayout,
                              QTabBar, QToolButton, QVBoxLayout, QWidget)
 
 from . import core, facts, icons, ops, root
 from .files import background
-from .parts import Dialog, breakable, choose_icon, label, row, swatches
+from .parts import Dialog, breakable, choose_drive_icon, choose_icon, drive_look, label, row, swatches
 
 LEVELS = ("No access", "Can open it", "Can open and change it")
+SYSTEMS = {"ext4": "ext4 (Linux)", "ext3": "ext3 (Linux)", "ext2": "ext2 (Linux)", "btrfs": "Btrfs (Linux)", "xfs": "XFS (Linux)", "ntfs": "NTFS (Windows)",
+           "ntfs3": "NTFS (Windows)", "fuseblk": "NTFS (Windows)", "vfat": "FAT32 (works everywhere)", "exfat": "exFAT (works everywhere)",
+           "iso9660": "CD or DVD", "udf": "DVD or Blu-ray", "cifs": "Windows share", "smb3": "Windows share", "nfs": "NFS share", "nfs4": "NFS share"}
 LEFT = Qt.AlignmentFlag.AlignTop
 pool = QThreadPool()            # its own, so that adding up a big checksum doesn't hold up pictures and folders
 pool.setMaxThreadCount(4)
@@ -27,10 +30,10 @@ class Far(QObject):
 class Properties(Dialog):
     WIDTH = 500
 
-    def __init__(self, app, chosen, page=""):
+    def __init__(self, app, chosen, page="", drive=None):
         super().__init__(app)
         self.setWindowTitle("Properties")
-        self.app, self.chosen, self.stop = app, chosen, False
+        self.app, self.chosen, self.stop, self.drive = app, chosen, False, drive
         self.one = chosen[0] if len(chosen) == 1 else None
         self.finished.connect(lambda: setattr(self, "stop", True))
         out = QVBoxLayout(self)
@@ -55,12 +58,17 @@ class Properties(Dialog):
         out.addSpacing(14)
         out.addLayout(row(None, self.say_ok, self.cancel, self.use, gap=8))
         self.controls, self.wraps = {}, []
-        self.general()
-        if not any(e.trashed or e.broken for e in chosen):
+        if drive:
+            self.about_drive()
+        else:
+            self.general()
+        if chosen and not any(e.trashed or e.broken for e in chosen):
             self.permissions()
         if self.one and not self.one.folder and not self.one.broken and self.regular():
             self.checksums()
-        if self.one and not self.one.broken:
+        if drive:
+            self.drive_details()
+        elif self.one and not self.one.broken:
             self.details()
         self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
         for n in range(self.tabs.count()):
@@ -113,28 +121,76 @@ class Properties(Dialog):
 
     # ---------------------------------------------------------------- General
     def draw(self):
-        look = icons.look_of(self.chosen[0], self.app.dirs)
+        look = drive_look(self.drive, self.app.settings) if self.drive else icons.look_of(self.chosen[0], self.app.dirs)
         self.image.setIcon(icons.plain(icons.pixmap(*look, size=64, ratio=self.app.devicePixelRatioF())))
+
+    def picture(self, grid, change):
+        """The icon at the top, which can be clicked when change is given."""
+        self.image = QToolButton()
+        self.image.setIconSize(QSize(64, 64))
+        grid.addWidget(self.image, 0, 0)
+        self.draw()
+        if change:
+            self.image.setObjectName("change")
+            self.image.setText("Change icon")
+            self.image.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            self.image.setToolTip("Click to choose a different icon")
+            self.image.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.image.clicked.connect(lambda: (change(), self.draw()))
+        else:
+            self.image.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.image.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def about_drive(self):
+        d, app = self.drive, self.app
+        grid = self.page("General")
+        grid.setColumnMinimumWidth(1, 280)
+        self.picture(grid, lambda: choose_drive_icon(app, d, self))
+        grid.addWidget(label(breakable(d.title(app.settings["letters"])), "title", True), 0, 1)
+        self.fact(grid, "Type", d.kind())
+        self.fact(grid, "Location", d.mount or "Not open yet. Click the drive to open it.")
+        if not d.mount:
+            self.fact(grid, "Size", core.size_text(d.size))
+        else:
+            bar = QProgressBar()
+            bar.setTextVisible(False)
+            bar.setRange(0, 1000)
+            bar.setValue(0)
+            grid.setRowMinimumHeight(grid.rowCount(), 4)
+            self.wide(grid, bar)
+            used, free, total = (self.fact(grid, words, "…") for words in ("Used", "Free", "Total"))
+
+            def show(space):
+                if not space or not space[2]:
+                    return [x.setText("The drive isn't responding" if x is used else "") for x in (used, free, total)]
+                for box, size in zip((used, free, total), space):
+                    box.setText(f"{core.size_text(size)} ({size:,} bytes)")
+                bar.setValue(round(1000 * space[0] / space[2]))
+                bar.setAccessibleName(f"{round(100 * space[0] / space[2])}% used")
+                if space[1] / space[2] < .1:
+                    bar.setStyleSheet("QProgressBar::chunk { background: #c22f2f; }")
+                used.setText(f"{used.text()}, {round(100 * space[0] / space[2])}%")
+                self.fit()
+            background(d.space, show)
+        grid.setRowStretch(grid.rowCount(), 1)
+
+    def drive_details(self):
+        d, grid = self.drive, self.page("Details")
+        for words, value in (("File system", SYSTEMS.get(d.system, d.system)), ("Device", d.device), ("Drive ID", d.uuid),
+                             ("Partition size", core.size_text(d.size) if d.size else ""), ("Address", ops.share_of(d.mount) if d.network else "")):
+            if value:
+                self.fact(grid, words, value)
+        if grid.count() == 0:
+            self.fact(grid, "Type", d.kind())
+        grid.setRowStretch(grid.rowCount(), 1)
 
     def general(self):
         app, chosen, e = self.app, self.chosen, self.one
         grid = self.page("General")
         grid.setColumnMinimumWidth(1, 280)
         drives = {d.mount for d in app.drives}
-        self.image = QToolButton()
-        self.image.setIconSize(QSize(64, 64))
-        grid.addWidget(self.image, 0, 0)
-        self.draw()
-        if all(x.folder and not x.trashed and x.path not in drives for x in chosen):
-            self.image.setObjectName("change")
-            self.image.setText("Change icon")
-            self.image.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            self.image.setToolTip("Click to choose a different icon")
-            self.image.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.image.clicked.connect(lambda: (choose_icon(app, chosen, self), self.draw()))
-        else:
-            self.image.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            self.image.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.picture(grid, (lambda: choose_icon(app, chosen, self)) if all(
+            x.folder and not x.trashed and x.path not in drives for x in chosen) else None)
         grid.addWidget(label(breakable(e.name) if e else f"{core.count_text(len(chosen))} selected", "title", True), 0, 1)
         if e:
             self.fact(grid, "Type", core.type_text(e))
